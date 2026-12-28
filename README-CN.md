@@ -1,0 +1,28 @@
+# wang-ai
+
+[English](README.md) | 简体中文 | [自动生成双语 API](docs/API.html)
+
+纯 Wang 的 OpenAI-compatible Chat Completions 文本及工具协议层。构建请求
+JSON、检查完整响应并增量解析 SSE 字节流；不负责网络连接、不接受 API Key、
+不执行工具、不调用任何付费 AI 服务。Web 或游戏后端负责经过授权的 HTTP
+传输、接口白名单、鉴权、用户同意以及实际工具执行。
+
+- `BuildChat`：显式限制字节及 completion token 数；支持单选项角色消息、
+  函数工具定义、已完成工具调用与结果 ID 匹配。
+- `ParseChatResponse`：返回助手文本、结束原因、原始工具参数及可选
+  token 统计。供应商错误只返回固定错误码，不回显敏感响应文本。
+- `ValidateToolArguments`：验证完整工具参数为有界 JSON 对象。必须另行验证
+  具体工具 schema、权限与用户指令，不自动执行模型产生的调用。
+- `NewStreamDecoder`、`FeedStream`、`FinishStream`：字节级增量 SSE，
+  支持 UTF-8 分包、LF/CRLF、data 多行及注释；返回 Delta、Usage、Done。
+  要求终止原因及最终 DONE，拒绝截断、超限、无效 UTF-8 及终止后的新数据。
+  工具参数分段交由调用者按索引合并，不隐式发送或执行。
+- JSON 有界验证：最大 1 MiB、深度 48、token 100,000、解码后重复键拒绝；
+  整数须在有符号 int64 范围内，十进制数字最多 32 字节，不支持指数记法。
+  SSE 单事件最大 1 MiB、总流量最大 64 MiB、事件数最大 65,536，均可下调。
+  单所有者使用，不直接修改解码器内部字段，未承诺任意供应商完整协议。
+
+验证（Wang 1.0.9 当前语法、macOS arm64）：8 VM + 8 Native 定向测试，
+无不支持项目；6 个公共函数双语 HTML 重复生成一致。全部是离线合成夹具；
+未访问真实供应商、未使用密钥、无付费调用、未验证 TLS、WBC 或 Linux/Windows。
+目前仅本地仓库，等待公开授权。MIT。

@@ -1,0 +1,113 @@
+import "../src/Lib.wang" as Ai;
+
+@Test
+fn BuildsToolRequest() {
+    const messages = r#"[{"role":"user","content":"玩家问路"}]"#;
+    const tools = r#"[{"type":"function","function":{"name":"GetQuest","description":"Read quest","parameters":{"type":"object","properties":{"id":{"type":"string"}}}}}]"#;
+    const request = Ai.BuildChat("provider/model", messages, tools, true, 256, 65536);
+    Assert(request.Ok);
+    const body = Json.Parse(request.Body);
+    AssertEq(Json.AsString(Json.Get(body,"model")), "provider/model");
+    AssertEq(Json.AsString(Json.Get(body,"messages[0].content")), "玩家问路");
+    AssertEq(Json.AsString(Json.Get(body,"tools[0].function.name")), "GetQuest");
+    Assert(Json.AsBool(Json.Get(body,"stream_options.include_usage")));
+    AssertEq(Json.AsI64(Json.Get(body,"max_completion_tokens")), 256);
+}
+@Test
+fn RejectsMalformedAndUnpairedToolResults() {
+    Assert(!Ai.BuildChat("model", r"{", "[]", false, 32, 1024).Ok);
+    Assert(!Ai.BuildChat("model", r#"[{"role":"tool","tool_call_id":"unknown","content":"x"}]"#, "[]", false, 32, 1024).Ok);
+    const messages = r#"[{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"GetQuest","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":"ready"}]"#;
+    Assert(Ai.BuildChat("model", messages, "[]", false, 32, 1024).Ok);
+    Assert(!Ai.BuildChat("model", messages, "[]", false, 32, 64).Ok);
+    const tools = r#"[{"type":"function","function":{"name":"GetQuest","parameters":{}}},{"type":"function","function":{"name":"GetQuest","parameters":{}}}]"#;
+    Assert(!Ai.BuildChat("model", messages, tools, false, 32, 4096).Ok);
+}
+@Test
+fn ParsesToolCallsAndUsageWithoutExecuting() {
+    const body = r#"{ "choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"GetQuest","arguments":"{\"id\":\"甲\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":12,"completion_tokens":11,"total_tokens":23}}"#;
+    const response = Ai.ParseChatResponse(body, 65536);
+    Assert(response.Ok);
+    const args = Json.AsString(Json.Get(response.ToolCalls,"[0].function.arguments"));
+    AssertEq(args, r#"{"id":"甲"}"#);
+    Assert(Ai.ValidateToolArguments(args, 128));
+    Assert(!Ai.ValidateToolArguments("[1]", 128));
+    Assert(!Ai.ValidateToolArguments(r"{", 128));
+    AssertEq(Json.AsI64(Json.Get(response.Usage,"total_tokens")), 23);
+}
+@Test
+fn RejectsProviderErrorAndInvalidChoices() {
+    const error = Ai.ParseChatResponse(r#"{"error":{"message":"sensitive fixture"}}"#,1024);
+    Assert(!error.Ok);
+    AssertEq(error.Code,"ProviderError");
+    AssertEq(error.Content,"");
+    Assert(!Ai.ParseChatResponse(r#"{"choices":[{"index":1,"message":{"role":"assistant","content":"oops"},"finish_reason":"stop"}]}"#,1024).Ok);
+    Assert(!Ai.ParseChatResponse(r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"oops"},"finish_reason":"stop"}],"usage":{"prompt_tokens":-1,"completion_tokens":0,"total_tokens":0}}"#,1024).Ok);
+}
+@Test
+fn StreamSplitUtf8AndToolArgumentFragments() {
+    const decoder = Ai.NewStreamDecoder(2048, 32768, 16);
+    const payload = (": ping\r\ndata: " + r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"甲"},"finish_reason":null}]}"# + "\r\n\r\ndata: " + r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"GetQuest","arguments":"{\"id\":"}}]},"finish_reason":null}]}"# + "\n\ndata: " + r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}]}"# + "\n\ndata: " + r#"{"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11}}"# + "\n\ndata: [DONE]\n\n").AsBytes();
+    const kinds: List<string> = List.New();
+    var text = "";
+    var arguments = "";
+    var total: int64 = 0;
+    var i: int32 = 0;
+    while (i < payload.Len()) {
+        const batch = Ai.FeedStream(decoder, payload.Slice(i, i+1));
+        Assert(batch.Ok);
+        var j: int32 = 0;
+        while (j < batch.Events.Len()) {
+            const event = batch.Events.Get(j);
+            kinds.Add(event.Kind);
+            text += event.Content;
+            if (Json.Len(event.ToolCalls) > 0) { arguments += Json.AsString(Json.Get(event.ToolCalls,"[0].function.arguments")); }
+            if (event.Kind == "Usage") { total = Json.AsI64(Json.Get(event.Usage,"total_tokens")); }
+            j += 1;
+        }
+        i += 1;
+    }
+    AssertEq(kinds.Join(","),"Delta,Delta,Delta,Usage,Done");
+    AssertEq(text,"甲");
+    AssertEq(arguments,r#"{"id":1}"#);
+    AssertEq(total,11);
+    Assert(Ai.FinishStream(decoder));
+}
+@Test
+fn StreamRejectsLimitsMissingDoneAndBadEvents() {
+    const truncated = Ai.NewStreamDecoder(128,512,4);
+    Assert(Ai.FeedStream(truncated,"data: [DO".AsBytes()).Ok);
+    Assert(!Ai.FinishStream(truncated));
+    const bad = Ai.NewStreamDecoder(128,512,4);
+    Assert(!Ai.FeedStream(bad,"data: \{\n\n".AsBytes()).Ok);
+    Assert(!Ai.FeedStream(bad,"data: [DONE]\n\n".AsBytes()).Ok);
+    const done = Ai.NewStreamDecoder(128,512,4);
+    const terminal = ("data: " + r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"# + "\n\ndata: [DONE]\n\n").AsBytes();
+    Assert(Ai.FeedStream(done,terminal).Ok);
+    Assert(!Ai.FeedStream(done,"data: [DONE]\n\n".AsBytes()).Ok);
+    const early = Ai.NewStreamDecoder(128,512,4);
+    Assert(!Ai.FeedStream(early,"data: [DONE]\n\n".AsBytes()).Ok);
+    const small = Ai.NewStreamDecoder(16,64,2);
+    Assert(!Ai.FeedStream(small,"data: 1234567890123456\n".AsBytes()).Ok);
+}
+
+@Test
+fn RejectsAmbiguousJsonAndNumberOverflowBeforeDomParsing() {
+    Assert(!Ai.ValidateToolArguments(r#"{"a":1,"\u0061":2}"#, 256));
+    Assert(Ai.ValidateToolArguments(r#"{"a":1,"nested":{"a":2}}"#, 256));
+    Assert(!Ai.ValidateToolArguments(r#"{"weight":1e999999}"#, 256));
+    Assert(!Ai.ValidateToolArguments(r#"{"count":9223372036854775808}"#, 256));
+    Assert(Ai.ValidateToolArguments(r#"{"weight":0.125,"minimum":-9223372036854775808}"#, 256));
+}
+@Test
+fn RejectsInvalidUtf8AndDeltaAfterFinish() {
+    const broken = Ai.NewStreamDecoder(128,4096,8);
+    const raw = Bytes.New(2);
+    raw[0] = 255;
+    raw[1] = 10;
+    Assert(!Ai.FeedStream(broken, raw).Ok);
+    const end = Ai.NewStreamDecoder(512,4096,8);
+    const event = ("data: " + r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"# + "\n\n").AsBytes();
+    Assert(Ai.FeedStream(end,event).Ok);
+    Assert(!Ai.FeedStream(end,event).Ok);
+}

@@ -1,0 +1,404 @@
+import jsonwire;
+import utf8;
+
+pub class ChatRequest {
+    Ok: bool;
+    Code: string;
+    Body: string;
+}
+pub class ChatResponse {
+    Ok: bool;
+    Code: string;
+    Content: string;
+    FinishReason: string;
+    ToolCalls: json;
+    Usage: json;
+}
+pub class StreamEvent {
+    Kind: string;
+    Content: string;
+    FinishReason: string;
+    ToolCalls: json;
+    Usage: json;
+}
+pub class StreamBatch {
+    Ok: bool;
+    Code: string;
+    Events: List<StreamEvent>;
+    Done: bool;
+}
+pub class StreamDecoder {
+    Valid: bool;
+    Error: string;
+    Done: bool;
+    SawFinish: bool;
+    SawUsage: bool;
+    Line: bytes;
+    LineLength: int32;
+    Data: string;
+    DataBytes: int32;
+    HasData: bool;
+    Limit: int32;
+    TotalLimit: int64;
+    Total: int64;
+    MaxEvents: int32;
+    EventCount: int32;
+}
+fn FailureRequest(code: string) -> ChatRequest {
+    return new ChatRequest { Ok: false, Code: code, Body: "" };
+}
+fn FailureResponse(code: string) -> ChatResponse {
+    return new ChatResponse { Ok: false, Code: code, Content: "", FinishReason: "", ToolCalls: Json.Array(), Usage: Json.Null() };
+}
+fn Item(value: json, index: int64) -> json {
+    return Json.Get(value, "[" + ToString(index) + "]");
+}
+fn StringField(value: json, key: string) -> bool {
+    return Json.Type(Json.Get(value, key)) == "string";
+}
+fn NullField(value: json, key: string) -> bool {
+    return Json.Type(Json.Get(value, key)) == "null";
+}
+fn StringValue(value: json, key: string) -> string {
+    if (!StringField(value, key)) { return ""; }
+    return Json.AsString(Json.Get(value, key));
+}
+fn Nonnegative(value: json, key: string, limit: int64) -> bool {
+    const field = Json.Get(value, key);
+    if (Json.Type(field) != "int") { return false; }
+    const number = Json.AsI64(field);
+    return number >= 0 && number <= limit;
+}
+fn SafeNumber(data: bytes, start: int32, end: int32) -> bool {
+    var decimal = false;
+    var i = start;
+    while (i < end) {
+        if (data[i] == 69 || data[i] == 101) { return false; }
+        if (data[i] == 46) { decimal = true; }
+        i += 1;
+    }
+    if (decimal) { return end - start <= 32; }
+    return jsonwire.read_i64_window(data, start, end-start).ok;
+}
+fn CheckTokens(scan: jsonwire.Scan) -> bool {
+    if (!scan.ok) { return false; }
+    const scopes: List<int32> = List.New();
+    const keys: Set<string> = Set.New();
+    var next: int32 = 0;
+    var i: int32 = 0;
+    while (i < scan.tokens.Len()) {
+        const token = scan.tokens.Get(i);
+        if (token.kind == "object_start" || token.kind == "array_start") {
+            next += 1;
+            scopes.Add(next);
+        } else if (token.kind == "object_end" || token.kind == "array_end") {
+            scopes.Pop();
+        } else if (token.kind == "key") {
+            if (token.end - token.start > 4096) { return false; }
+            const decoded = jsonwire.decode_string_window(scan.data, token.start, token.end-token.start, 4096, 4096);
+            if (!decoded.ok || scopes.Len() == 0) { return false; }
+            const scoped = ToString(scopes.Get(scopes.Len()-1)) + ":" + decoded.data.AsString();
+            if (keys.Has(scoped)) { return false; }
+            keys.Add(scoped);
+        } else if (token.kind == "number") {
+            if (!SafeNumber(scan.data, token.start, token.end)) { return false; }
+        }
+        i += 1;
+    }
+    return true;
+}
+fn ValidJson(text: string, bound: int32) -> bool {
+    if (bound < 1 || bound > 1048576) { return false; }
+    const raw = text.AsBytes();
+    if (raw.Len() < 1 || raw.Len() > bound || !utf8.valid(raw)) { return false; }
+    return CheckTokens(jsonwire.scan_window(raw, 0, raw.Len(), bound, 48, 100000));
+}
+fn ValidName(value: string, maxBytes: int32) -> bool {
+    const data = value.AsBytes();
+    if (data.Len() < 1 || data.Len() > maxBytes) { return false; }
+    var i: int32 = 0;
+    while (i < data.Len()) {
+        const c = data[i];
+        if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+fn ValidModel(value: string) -> bool {
+    const data = value.AsBytes();
+    if (data.Len() < 1 || data.Len() > 256) { return false; }
+    var i: int32 = 0;
+    while (i < data.Len()) {
+        const c = data[i];
+        if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46 || c == 58 || c == 47)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+// @api Check complete tool arguments as a bounded JSON object; does not validate a tool-specific schema. | 检查有界完整工具参数是否为 JSON 对象，不验证工具专用 schema。
+pub fn ValidateToolArguments(arguments: string, maxBytes: int32) -> bool {
+    if (!ValidJson(arguments, maxBytes)) { return false; }
+    return Json.Type(Json.Parse(arguments)) == "object";
+}
+fn ValidCall(call: json, partial: bool) -> bool {
+    if (Json.Type(call) != "object") { return false; }
+    if (partial && !Nonnegative(call, "index", 63)) { return false; }
+    if (!partial || !NullField(call, "id")) {
+        if (!StringField(call, "id") || !ValidName(StringValue(call, "id"), 128)) { return false; }
+    }
+    if (!partial || !NullField(call, "type")) {
+        if (StringValue(call, "type") != "function") { return false; }
+    }
+    const function = Json.Get(call, "function");
+    if (partial && Json.Type(function) == "null") { return true; }
+    if (Json.Type(function) != "object") { return false; }
+    if (!partial || !NullField(function, "name")) {
+        if (!StringField(function, "name") || !ValidName(StringValue(function, "name"), 64)) { return false; }
+    }
+    if (!partial || !NullField(function, "arguments")) {
+        if (!StringField(function, "arguments")) { return false; }
+        const args = StringValue(function, "arguments");
+        if (args.AsBytes().Len() > 262144) { return false; }
+    }
+    return true;
+}
+fn ValidCalls(calls: json, partial: bool) -> bool {
+    if (Json.Type(calls) != "array" || Json.Len(calls) > 64) { return false; }
+    const seen: Set<string> = Set.New();
+    var i: int64 = 0;
+    while (i < Json.Len(calls)) {
+        const call = Item(calls, i);
+        if (!ValidCall(call, partial)) { return false; }
+        var key = StringValue(call, "id");
+        if (partial) { key = ToString(Json.AsI64(Json.Get(call, "index"))); }
+        if (seen.Has(key)) { return false; }
+        seen.Add(key);
+        i += 1;
+    }
+    return true;
+}
+fn ValidTools(tools: json) -> bool {
+    if (Json.Type(tools) != "array" || Json.Len(tools) > 64) { return false; }
+    const names: Set<string> = Set.New();
+    var i: int64 = 0;
+    while (i < Json.Len(tools)) {
+        const tool = Item(tools, i);
+        if (Json.Type(tool) != "object" || StringValue(tool, "type") != "function") { return false; }
+        const function = Json.Get(tool, "function");
+        if (Json.Type(function) != "object") { return false; }
+        const name = StringValue(function, "name");
+        if (!ValidName(name, 64) || names.Has(name)) { return false; }
+        names.Add(name);
+        if (Json.Type(Json.Get(function, "parameters")) != "object") { return false; }
+        if (!NullField(function, "description") && !StringField(function, "description")) { return false; }
+        i += 1;
+    }
+    return true;
+}
+fn ValidMessages(messages: json) -> bool {
+    if (Json.Type(messages) != "array" || Json.Len(messages) < 1 || Json.Len(messages) > 256) { return false; }
+    const pendingIds: Set<string> = Set.New();
+    var i: int64 = 0;
+    while (i < Json.Len(messages)) {
+        const message = Item(messages, i);
+        if (Json.Type(message) != "object") { return false; }
+        const role = StringValue(message, "role");
+        if (role == "tool") {
+            const id = StringValue(message, "tool_call_id");
+            if (!pendingIds.Has(id) || !StringField(message, "content")) { return false; }
+            pendingIds.Remove(id);
+        } else {
+            if (pendingIds.Len() != 0) { return false; }
+            if (role == "system" || role == "developer" || role == "user") {
+                if (!StringField(message, "content")) { return false; }
+            } else if (role == "assistant") {
+                if (!StringField(message, "content") && !NullField(message, "content")) { return false; }
+                const calls = Json.Get(message, "tool_calls");
+                if (Json.Type(calls) != "null") {
+                    if (!ValidCalls(calls, false) || Json.Len(calls) == 0) { return false; }
+                    var j: int64 = 0;
+                    while (j < Json.Len(calls)) {
+                        pendingIds.Add(StringValue(Item(calls, j), "id"));
+                        j += 1;
+                    }
+                } else if (NullField(message, "content")) { return false; }
+            } else { return false; }
+        }
+        i += 1;
+    }
+    return pendingIds.Len() == 0;
+}
+// @api Build a bounded single-choice text and structured-tools chat request body, without transport or credentials. | 构建有界单选项文本及结构化工具请求正文，不连接网络或处理凭据。
+pub fn BuildChat(model: string, messagesJson: string, toolsJson: string, stream: bool, maxCompletionTokens: int32, maxBytes: int32) -> ChatRequest {
+    if (!ValidModel(model) || maxCompletionTokens < 1 || maxCompletionTokens > 1048576) { return FailureRequest("InvalidModelOrTokenLimit"); }
+    if (!ValidJson(messagesJson, maxBytes) || !ValidJson(toolsJson, maxBytes)) { return FailureRequest("InvalidJsonOrBudget"); }
+    const messages = Json.Parse(messagesJson);
+    const tools = Json.Parse(toolsJson);
+    if (!ValidMessages(messages)) { return FailureRequest("InvalidMessages"); }
+    if (!ValidTools(tools)) { return FailureRequest("InvalidTools"); }
+    const body = Json.Object();
+    Json.Put(body, "model", Json.FromString(model));
+    Json.Put(body, "messages", messages);
+    if (Json.Len(tools) > 0) { Json.Put(body, "tools", tools); }
+    Json.Put(body, "max_completion_tokens", Json.FromI64(maxCompletionTokens as int64));
+    Json.Put(body, "stream", Json.FromBool(stream));
+    if (stream) {
+        const options = Json.Object();
+        Json.Put(options, "include_usage", Json.FromBool(true));
+        Json.Put(body, "stream_options", options);
+    }
+    const encoded = Json.Stringify(body);
+    if (encoded.AsBytes().Len() > maxBytes) { return FailureRequest("RequestBudget"); }
+    return new ChatRequest { Ok: true, Code: "", Body: encoded };
+}
+fn ValidUsage(usage: json) -> bool {
+    if (Json.Type(usage) == "null") { return true; }
+    if (Json.Type(usage) != "object") { return false; }
+    return Nonnegative(usage, "prompt_tokens", 9007199254740991) && Nonnegative(usage, "completion_tokens", 9007199254740991) && Nonnegative(usage, "total_tokens", 9007199254740991);
+}
+fn FinishReason(value: json) -> bool {
+    if (Json.Type(value) != "string") { return false; }
+    const reason = Json.AsString(value);
+    return reason == "stop" || reason == "length" || reason == "tool_calls" || reason == "content_filter";
+}
+// @api Parse one completed assistant choice, retaining exact tool argument text and optional token usage. | 解析单个完整助手选项，保留工具参数原文和可选令牌统计。
+pub fn ParseChatResponse(body: string, maxBytes: int32) -> ChatResponse {
+    if (!ValidJson(body, maxBytes)) { return FailureResponse("InvalidJsonOrBudget"); }
+    const root = Json.Parse(body);
+    if (Json.Type(root) != "object") { return FailureResponse("InvalidResponse"); }
+    if (!NullField(root, "error")) { return FailureResponse("ProviderError"); }
+    const choices = Json.Get(root, "choices");
+    const usage = Json.Get(root, "usage");
+    if (Json.Type(choices) != "array" || Json.Len(choices) != 1 || !ValidUsage(usage)) { return FailureResponse("InvalidChoicesOrUsage"); }
+    const choice = Item(choices, 0);
+    const message = Json.Get(choice, "message");
+    const reason = Json.Get(choice, "finish_reason");
+    if (!Nonnegative(choice, "index", 0) || !FinishReason(reason) || Json.Type(message) != "object" || StringValue(message, "role") != "assistant") { return FailureResponse("InvalidChoice"); }
+    if (!StringField(message, "content") && !NullField(message, "content")) { return FailureResponse("InvalidContent"); }
+    var calls = Json.Get(message, "tool_calls");
+    if (Json.Type(calls) == "null") { calls = Json.Array(); }
+    if (!ValidCalls(calls, false)) { return FailureResponse("InvalidToolCalls"); }
+    const finish = Json.AsString(reason);
+    if ((finish == "tool_calls" && Json.Len(calls) == 0) || (finish != "tool_calls" && Json.Len(calls) > 0)) { return FailureResponse("InvalidToolFinish"); }
+    if (NullField(message, "content") && Json.Len(calls) == 0 && finish == "stop") { return FailureResponse("MissingContent"); }
+    return new ChatResponse { Ok: true, Code: "", Content: StringValue(message, "content"), FinishReason: finish, ToolCalls: calls, Usage: usage };
+}
+fn EmptyEvent(kind: string) -> StreamEvent {
+    return new StreamEvent { Kind: kind, Content: "", FinishReason: "", ToolCalls: Json.Array(), Usage: Json.Null() };
+}
+fn ParseEvent(data: string, maxBytes: int32) -> StreamEvent {
+    if (data == "[DONE]") { return EmptyEvent("Done"); }
+    if (!ValidJson(data, maxBytes)) { return EmptyEvent("Error"); }
+    const root = Json.Parse(data);
+    if (Json.Type(root) != "object" || !NullField(root, "error")) { return EmptyEvent("Error"); }
+    const choices = Json.Get(root, "choices");
+    const usage = Json.Get(root, "usage");
+    if (Json.Type(choices) != "array" || Json.Len(choices) > 1 || !ValidUsage(usage)) { return EmptyEvent("Error"); }
+    if (Json.Len(choices) == 0) {
+        if (Json.Type(usage) != "object") { return EmptyEvent("Error"); }
+        return new StreamEvent { Kind: "Usage", Content: "", FinishReason: "", ToolCalls: Json.Array(), Usage: usage };
+    }
+    const choice = Item(choices, 0);
+    const delta = Json.Get(choice, "delta");
+    const reason = Json.Get(choice, "finish_reason");
+    if (!Nonnegative(choice, "index", 0) || Json.Type(delta) != "object") { return EmptyEvent("Error"); }
+    if (!NullField(delta, "role") && StringValue(delta, "role") != "assistant") { return EmptyEvent("Error"); }
+    if (!NullField(delta, "content") && !StringField(delta, "content")) { return EmptyEvent("Error"); }
+    if (Json.Type(reason) != "null" && !FinishReason(reason)) { return EmptyEvent("Error"); }
+    var calls = Json.Get(delta, "tool_calls");
+    if (Json.Type(calls) == "null") { calls = Json.Array(); }
+    if (!ValidCalls(calls, true)) { return EmptyEvent("Error"); }
+    return new StreamEvent { Kind: "Delta", Content: StringValue(delta, "content"), FinishReason: StringValue(choice, "finish_reason"), ToolCalls: calls, Usage: usage };
+}
+fn FailureBatch(state: StreamDecoder, code: string) -> StreamBatch {
+    state.Valid = false;
+    state.Error = code;
+    return new StreamBatch { Ok: false, Code: code, Events: List.New(), Done: false };
+}
+// @api Allocate a bounded single-owner incremental SSE decoder with per-event, total-byte and event-count limits. | 创建单所有者增量 SSE 解码器，限制每事件、总字节数及事件数量。
+pub fn NewStreamDecoder(maxEventBytes: int32, maxTotalBytes: int64, maxEvents: int32) -> StreamDecoder {
+    const valid = maxEventBytes >= 16 && maxEventBytes <= 1048576 && maxTotalBytes >= maxEventBytes as int64 && maxTotalBytes <= 67108864 && maxEvents >= 1 && maxEvents <= 65536;
+    var size: int32 = 0;
+    if (valid) { size = maxEventBytes; }
+    var error = "";
+    if (!valid) { error = "InvalidStreamLimits"; }
+    return new StreamDecoder { Valid: valid, Error: error, Done: false, SawFinish: false, SawUsage: false, Line: Bytes.New(size), LineLength: 0, Data: "", DataBytes: 0, HasData: false, Limit: size, TotalLimit: maxTotalBytes, Total: 0, MaxEvents: maxEvents, EventCount: 0 };
+}
+fn ProcessLine(state: StreamDecoder, events: List<StreamEvent>) -> string {
+    var end = state.LineLength;
+    if (end > 0 && state.Line[end-1] == 13) { end -= 1; }
+    const data = state.Line.Slice(0, end);
+    state.LineLength = 0;
+    if (!utf8.valid(data)) { return "InvalidUtf8"; }
+    if (end == 0) {
+        if (!state.HasData) { return ""; }
+        if (state.Done || state.EventCount >= state.MaxEvents) { return "StreamEventLimitOrDone"; }
+        const event = ParseEvent(state.Data, state.Limit);
+        if (event.Kind == "Error") { return "InvalidEvent"; }
+        if (event.Kind == "Done" && !state.SawFinish) { return "DoneBeforeFinish"; }
+        if (event.Kind == "Usage") {
+            if (!state.SawFinish || state.SawUsage) { return "InvalidUsageOrder"; }
+            state.SawUsage = true;
+        }
+        if (event.Kind == "Delta") {
+            if (state.SawFinish) { return "DeltaAfterFinish"; }
+            if (event.FinishReason != "") { state.SawFinish = true; }
+        }
+        state.Data = "";
+        state.DataBytes = 0;
+        state.HasData = false;
+        state.EventCount += 1;
+        if (event.Kind == "Done") { state.Done = true; }
+        events.Push(event);
+        return "";
+    }
+    const text = data.AsString();
+    if (text.StartsWith(":")) { return ""; }
+    if (!text.StartsWith("data:") && text != "data") { return ""; }
+    if (state.Done) { return "DataAfterDone"; }
+    var part = "";
+    if (text.StartsWith("data:")) {
+        part = text.Substr(5, text.Len()-5);
+        if (part.StartsWith(" ")) { part = part.Substr(1, part.Len()-1); }
+    }
+    const length = part.AsBytes().Len();
+    var separator: int32 = 0;
+    if (state.HasData) { separator = 1; }
+    if (length > state.Limit - state.DataBytes - separator) { return "EventBudget"; }
+    if (state.HasData) { state.Data += "\n"; }
+    state.Data += part;
+    state.HasData = true;
+    state.DataBytes += length + separator;
+    return "";
+}
+// @api Feed arbitrary byte chunks, preserving split UTF-8 lines and yielding checked delta/usage/DONE events. | 输入任意字节块，保留切分 UTF-8 行并返回经过检查的增量、用量及结束事件。
+pub fn FeedStream(state: StreamDecoder, chunk: bytes) -> StreamBatch {
+    if (!state.Valid) { return FailureBatch(state, state.Error); }
+    if (chunk.Len() as int64 > state.TotalLimit - state.Total) { return FailureBatch(state, "StreamBudget"); }
+    state.Total += chunk.Len() as int64;
+    const events: List<StreamEvent> = List.New();
+    var i: int32 = 0;
+    while (i < chunk.Len()) {
+        const value = chunk[i];
+        if (value == 10) {
+            const error = ProcessLine(state, events);
+            if (error != "") { return FailureBatch(state, error); }
+        } else {
+            if (state.LineLength >= state.Limit) { return FailureBatch(state, "LineBudget"); }
+            state.Line[state.LineLength] = value;
+            state.LineLength += 1;
+        }
+        i += 1;
+    }
+    return new StreamBatch { Ok: true, Code: "", Events: events, Done: state.Done };
+}
+// @api Require a complete SSE stream with terminal DONE and no partial line or event. | 验证 SSE 完整收到 DONE 且无未完成行或事件。
+pub fn FinishStream(state: StreamDecoder) -> bool {
+    if (!state.Valid) { return false; }
+    if (!state.Done || state.LineLength != 0 || state.HasData) {
+        state.Valid = false;
+        state.Error = "TruncatedStream";
+        return false;
+    }
+    return true;
+}

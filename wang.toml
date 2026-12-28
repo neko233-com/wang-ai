@@ -1,0 +1,7 @@
+[package]
+name = "wang-ai"
+version = "0.1.0"
+entry = "src/Lib.wang"
+description = "Bounded OpenAI-compatible text and tool-call protocol SDK"
+
+[dependencies]

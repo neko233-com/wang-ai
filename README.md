@@ -1,0 +1,93 @@
+# wang-ai
+
+English | [简体中文](README-CN.md) | [Generated bilingual API](docs/API.html)
+
+A small, transport-independent OpenAI-compatible Chat Completions text and tool
+protocol SDK in Wang. It prepares JSON bodies, validates completed responses and
+incrementally decodes data-only server-sent events from byte chunks. It does not
+call any AI provider, handle API keys, execute tool calls, or initiate network I/O.
+This is intended as a reusable backend protocol layer; the game and Web backends
+remain responsible for HTTP transport, endpoint policy, authorization, consent
+and actual tool execution.
+
+## Example
+
+```wang
+import "../src/Lib.wang" as Ai;
+
+fn main() {
+    const messages = r#"[{"role":"user","content":"Describe the next game quest."}]"#;
+    const tools = r#"[{"type":"function","function":{"name":"GetQuest","parameters":{"type":"object","properties":{"id":{"type":"string"}}}}}]"#;
+    const request = Ai.BuildChat("provider/model", messages, tools, true, 256, 65536);
+    Assert(request.Ok);
+    // Pass the body to an independently authorized, trusted HTTP transport.
+    // Do not log prompts, tool results, credentials or provider response data.
+}
+```
+
+## Contracts
+
+- `BuildChat` supports one text choice, system/developer/user/assistant/tool role
+  strings, function descriptors and completed tool-result linkage. Each request
+  requires explicit completion token and byte limits. Duplicate tool names and
+  unmatched tool messages are rejected; outstanding tool IDs must be satisfied
+  before building the next request. Model IDs use a conservative ASCII subset.
+  Implements `max_completion_tokens`, `stream` and optional usage stream options.
+  It checks the documented subset; does not implement the provider's entire schema
+  or normalize provider-specific options and unknown input properties.
+- `ParseChatResponse` retains text, finish reason, function call IDs/names and
+  raw argument strings, and optional exact nonnegative token counts.
+  Provider errors are reported without echoing sensitive raw error data.
+  No automatic execution: check `ValidateToolArguments` and independently
+  authorize the tool and validate its tool-specific schema before any dispatch.
+  JSON validation only checks a bounded object, not application permissions,
+  schema compatibility, or the safety of the requested action.
+- `NewStreamDecoder` / `FeedStream` / `FinishStream` accept fragmented bytes
+  (including split UTF-8), LF/CRLF lines, multiple data lines and comments.
+  Events distinguish Delta, Usage, Done. Tool calls can contain partial
+  argument fragments; their index is exposed for caller-managed assembly.
+  Require a terminal finish reason, at most one usage event after finish,
+  and terminal `[DONE]`; refuse data or delta after terminal state. A malformed
+  chunk fails closed and returns no partial events from that chunk. Earlier
+  successfully yielded events remain caller-owned. Finish rejects truncated
+  streams. No automatic token streaming, reconnection, HTTP chunking,
+  compression, SSE reconnection fields, or multi-choice aggregation.
+- JSON input is checked as UTF-8, with bounded scanner depth (48), token count
+  (100,000), document bytes (1 MiB maximum), key length (4 KiB maximum)
+  and duplicate decoded object-key rejection. Integer values must fit signed
+  int64. Decimal tokens are limited to 32 bytes and exponent notation is
+  intentionally unsupported to avoid host floating-point overflow. This
+  subset does not promise arbitrary JSON numeric precision. Stream per-event
+  cap is 1 MiB, total stream cap 64 MiB and event-count cap 65,536,
+  caller-configurable downward; the decoder keeps a bounded line buffer.
+- Request and response roles/messages, tool schemas and extension fields
+  are not a replacement for the selected provider's validation. Decoder
+  assumes exactly one textual chat-completion choice. Usage counts are
+  accepted up to the exact portable JavaScript-safe integer bound, and are
+  not pricing estimates. The decoder and its exposed fields are single-owner;
+  callers must not mutate internal state or share it across tasks.
+
+## Local verification
+
+```sh
+wang test tests/Ai.test.wang --strict -j 1
+wang test tests/Ai.test.wang --strict --native -j 1
+wang run tools/GenerateApi.wang
+```
+
+Current local Wang 1.0.9 syntax (immutable `const`, mutable `var`, `@Test`),
+Apple Silicon macOS: 8 VM tests and 8 native tests passed, zero unsupported.
+Real malformed JSON, escaped duplicate keys, numeric overflow, malformed UTF-8,
+tool linkage, exact usage, split byte streams and terminal validation were
+tested with offline synthetic fixtures. The six public function signatures
+have deterministic generated English/Chinese HTML; class fields are not
+individually documented by this generator. No external network, real provider,
+paid calls, TLS, native network I/O, WBC or Linux/Windows tests were performed.
+
+Protocol reference: [OpenAI Chat API](https://developers.openai.com/api/reference/resources/chat).
+For new OpenAI-specific integrations, the Responses API is a separate protocol;
+this SDK deliberately targets the widely used Chat Completions-compatible
+shape rather than claiming universal provider compatibility.
+
+Local repository only. Publication and dependency pins await owner approval.
+MIT license.

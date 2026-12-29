@@ -9,8 +9,8 @@ description: "Build bounded compatible Chat Completions payloads and assemble SS
 Use the exact package API, not a guessed standard-library equivalent.
 
 - Package: `wang-ai`, manifest version `0.1.0`, entry `src/Lib.wang`.
-- Source revision: `acb86819b9d467fdf020ae98edb0f72a29f2d342` (reviewed source, not a release tag).
-- Catalog source evidence: `acb86819b9d467fdf020ae98edb0f72a29f2d342` (historical proof may differ from the source revision).
+- Source revision: `4523ab73798e0ccb1d8c60842ddf3cbb9410b618` (reviewed source, not a release tag).
+- Catalog source evidence: `62e987c5c91697237c8efd83281ca649464bc96d` (historical proof may differ from the source revision).
 - Declared dependency aliases: none. Preserve a checked lock and the configured shared cache.
 - Read `wang.toml`, `src/Lib.wang`, and `README.md` before implementing a consumer; exact signatures and limitations live there. Relative imports are case-sensitive.
 - For a new consumer, the named-ref descriptor is `ai = { git = "https://github.com/neko233-com/wang-ai", branch = "main" }` under `[dependencies]`. Verify the resolved commit against the source you reviewed and retain its exact lock. Import with `import ai;`. Do not silently update an existing lock.
@@ -20,10 +20,11 @@ Use the exact package API, not a guessed standard-library equivalent.
 `BuildChat`, `ParseChatResponse`, `ValidateToolArguments`, `NewToolAssembler`, `FeedTools`, `FinishTools`
 
 - Feed raw bytes to bounded assembler, require transport EOF plus explicit finish/DONE, then validate completed tool-specific schema and independently authorize.
+- Optional HTTPS adapter is a separate same-repo child (https/README.md and https/.agents/skills/wang-ai-https/SKILL.md): install exact HTTP root+HTTPS first then AI root+adapter; retain four-row v3 application lock.
 
 ## Boundaries
 
-- No provider network, credentials, tool execution or paid calls. Invalid/truncated data yields no completed calls; never execute partial deltas.
+- Root protocol SDK has no provider network or credentials; optional native Linux x64 HTTPS child requires explicit trusted numeric endpoint, hostname, DER CA and caller-provided bearer, completed response only. No real provider/paid calls or tool execution. Invalid/truncated data yields no completed calls; never execute partial deltas.
 
 ## Local validation
 

@@ -29,8 +29,30 @@ adapter = { git_package = { origin = "https://github.com/neko233-com/wang-ai", b
 
 ## Local native verification
 
-`./scripts/RunNativeGate.sh <reviewed exact public AI commit>` verifies exact two-snapshot lock, compiles the trusted Wang TLS archive offline, builds ordinary native static consumer and independent Go TLS1.3 synthetic loopback peer, generates disposable keys, runs cached Kiri Linux x64 with 1 CPU/256 MiB/network-none and cleans only own scratch. No external provider, credentials, tool execution or paid calls. Do not use insecure workaround if the target or archive is unavailable.
+`./scripts/RunNativeGate.sh <reviewed exact public AI commit>` verifies exact two-snapshot lock and builds the ordinary native static consumer using the compiler-owned stock0 provider and independent Go TLS1.3 synthetic loopback peer, generates disposable keys, runs cached Kiri Linux x64 with 1 CPU/256 MiB/network-none and cleans only own scratch. No external provider, credentials, tool execution or paid calls. Do not use insecure workaround if the target or archive is unavailable.
 
 Source/fixture strict ownership check passed against the exact installed HTTP root/HTTPS snapshot and existing reviewed AI root (12 modules, 390 functions, 63 structs). The exact public application lock native gate passed; no production claim.
 
-Actual external same-snapshot gate: AI root/child `62e987c5c91697237c8efd83281ca649464bc96d`, HTTP root/HTTPS `76aa1faa26665c7aea378f7d384d2caf575b30d1` (four v3 lock rows, two exact source snapshots). Strict installed consumer check, ordinary directory native static build, independent Go TLS1.3 Kiri Linux x64 network-none (1 CPU, 256 MiB) passed all 13 synthetic modes: JSON chat, split chunked SSE completed exact tool call, missing DONE, argument cap, wrong media, provider error redaction, 429 and redirect with no replay, wrong CA/name, invalid bearer rejected before dial, declared oversize and timeout. No tool execution or external provider. Compiler SHA-256 `4f940aed20630df90c8b32c869541f9eb2814d22dbcdb0903e45e769111fb2fd`; ELF SHA-256 `8628bd043d0e53bc9be68274b17a57819d16b95bf194facf8ffc31f7286cfc92`; TLS archive SHA-256 `d9a4841d8ef75e07b3368eba7b807633062fc2f7db82dc6148249639a4379aba`. Owned 96 MiB scratch removed; installed cache retained.
+Historical external-archive same-snapshot gate (not stock0): AI root/child `62e987c5c91697237c8efd83281ca649464bc96d`, HTTP root/HTTPS `76aa1faa26665c7aea378f7d384d2caf575b30d1` (four v3 lock rows, two exact source snapshots). Strict installed consumer check, ordinary directory native static build, independent Go TLS1.3 Kiri Linux x64 network-none (1 CPU, 256 MiB) passed all 13 synthetic modes: JSON chat, split chunked SSE completed exact tool call, missing DONE, argument cap, wrong media, provider error redaction, 429 and redirect with no replay, wrong CA/name, invalid bearer rejected before dial, declared oversize and timeout. No tool execution or external provider. Compiler SHA-256 `4f940aed20630df90c8b32c869541f9eb2814d22dbcdb0903e45e769111fb2fd`; ELF SHA-256 `8628bd043d0e53bc9be68274b17a57819d16b95bf194facf8ffc31f7286cfc92`; TLS archive SHA-256 `d9a4841d8ef75e07b3368eba7b807633062fc2f7db82dc6148249639a4379aba`. Owned 96 MiB scratch removed; installed cache retained.
+
+## Actual official stock0 installed gate
+
+The default and only current fixture mode is `CWANG=0`; external TLS archive
+variables (even empty) and mode1 are rejected before acquisition. No Cargo,
+rustc, C compiler, SDK or external archive build in the gate. Use exact
+reviewed compiler and explicitly reviewed prebuilt independent peer (absolute
+path + SHA256), or maintainer-only offline preparation:
+`CWANG=0 WANG_GATE_COMPILER=/absolute/reviewed/wang WANG_GATE_PREPARE_PEER=1 bash scripts/RunNativeGate.sh c256fcb77f72d356202702203f55292cdc51d30a`.
+Go/OpenSSL/Docker are independent test tools only, not application dependencies.
+
+Exact root/child `c256fcb77f72d356202702203f55292cdc51d30a`, HTTP root/HTTPS `76aa1faa26665c7aea378f7d384d2caf575b30d1`. Fresh isolated exact
+four-row v3 lock SHA256 `85a9c5b8152bbd1025ed063e948505d72375dc9cce22657e884e24597e5b0ab3`, unchanged after check/build. Strict
+12/405/63 modules/functions/structs, clean HOME and only approved Git on PATH
+for source custody, explicit GIT_ALLOW_PROTOCOL=none after acquisition;
+Wang child environment only CWANG=0 and empty PATH. Compiler Wang1.0.10
+SHA256 `f7ccb9242241c86021b59973947b904c161ef6453d13c1d9850f3309998db9c6`, public core8b3b3140, unchanged.
+Static Linux amd64 target ELF `29f327eb99e93da6b16b58e710494b235e3d06352f8562089549489344120303`, independent offline Go peer
+`fcbc9629edf87a732ad09eb887e782dd4b0d5a4fde613ff5f18e1a4d8e5706a3`. **13/13 JSON chat, complete SSE tools, missing DONE/argument budget/media/bad JSON, status/redirect no replay, wrong CA/name, invalid token, oversize/stall; no tool execution, provider or billing.** Cached amd64 guest on physical AArch64 Kiri,
+1 CPU/256 MiB/network-none, owned scratch and container cleaned.
+No physical x64 throughput, real provider/cluster, other target or VM/WBC
+TLS claim. Prior external archive results are historical only.

@@ -35,3 +35,5 @@ JSON、检查完整响应并增量解析 SSE 字节流；不负责网络连接�
 已公开 main。解码器由单所有者类处理自身状态，严格包检查通过，无所有权绕过。MIT。
 
 独立子包 [wang-ai-https](https/README.md) 提供有界 Chat Completions JSON 和完整 SSE 工具调用的原生 Linux x64 TLS1.3 适配；根包保持无网络依赖。需独立可信端点、DER CA 及精确依赖锁，不自动调用服务商、执行工具、重试或明文回退。
+
+官方编译器内置 **CWANG=0** HTTPS 安装依赖实际验证：13/13 JSON 对话、完整 SSE 工具组装、DONE 缺失/参数额度/媒体类型/JSON 错误、状态/重定向不重放、错误 CA/主机名、非法 token、超限/停顿；不执行工具、不调用真实供应商、不产生费用。精确 v3 四行锁不变，干净 HOME、Git-only PATH，获取后禁 Git 网络，运行子进程仅 CWANG0/空 PATH，无外部 TLS archive/工具链。物理 AArch64 Kiri 的 amd64 目标 guest，非物理 x64 性能、非真实服务或其他平台验收。详见 [子包收据](https/README.md)。

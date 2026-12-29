@@ -110,3 +110,5 @@ Public main. Decoder ownership mutation now resides in its single-owner class; s
 MIT license.
 
 Optional [wang-ai-https](https/README.md) is a separate native Linux x64 TLS1.3 adapter for bounded Chat Completions JSON and completed SSE tool assembly. Root remains transport-independent; child uses independently trusted endpoint/DER CA and exact installed dependency snapshots, no automatic provider call, tool execution, retry or plaintext fallback.
+
+Actual compiler-owned official **CWANG=0** HTTPS installed gate: 13/13 JSON chat, complete SSE tools, missing DONE/argument budget/media/bad JSON, status/redirect no replay, wrong CA/name, invalid token, oversize/stall; no tool execution, provider or billing. Exact frozen four-row v3 lock unchanged, Git-only compiler PATH, no external archive/toolchain. See [child reproducibility receipt](https/README.md). AArch64 Kiri host with amd64 target guest; no real service/physical x64 or other platform claim.

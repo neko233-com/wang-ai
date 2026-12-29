@@ -1,0 +1,23 @@
+import "../src/Lib.wang" as ai;
+fn Typed(content:string,finish:string,calls:json,usage:json)->ai.ChatResponse{
+ return new ai.ChatResponse{Ok:true,Code:"",Content:content,FinishReason:finish,ToolCalls:calls,Usage:usage};
+}
+@Test
+fn TypedAndWireShareResponseContract(){
+ const good=ai.ParseChatResponse(r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"答复"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#,65536);
+ Assert(good.Ok);AssertEq(ai.ValidateChatResponse(good,65536),"");AssertEq(ai.ValidateChatResponse(good,1),"InvalidJsonOrBudget");
+ const calls=Json.Parse(r#"[{"id":"call-1","type":"function","function":{"name":"GetQuest","arguments":"{}"}}]"#);
+ const tool=Typed("","tool_calls",calls,Json.Null());AssertEq(ai.ValidateChatResponse(tool,65536),"");
+ const wire=ai.ParseChatResponse(r#"{"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"GetQuest","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#,65536);
+ Assert(wire.Ok);AssertEq(wire.Content,"");AssertEq(ai.ValidateChatResponse(wire,65536),"");
+ AssertEq(ai.ValidateChatResponse(Typed("","tool_calls",Json.Array(),Json.Null()),65536),"InvalidToolFinish");
+ AssertEq(ai.ValidateChatResponse(Typed("text","stop",calls,Json.Null()),65536),"InvalidToolFinish");
+ AssertEq(ai.ValidateChatResponse(Typed("","tool_calls",Json.Null(),Json.Null()),65536),"InvalidToolCalls");
+ const dup=Json.Parse(r#"[{"id":"call-1","type":"function","function":{"name":"GetQuest","arguments":"{}"}},{"id":"call-1","type":"function","function":{"name":"GetQuest","arguments":"{}"}}]"#);
+ AssertEq(ai.ValidateChatResponse(Typed("","tool_calls",dup,Json.Null()),65536),"InvalidToolCalls");
+ AssertEq(ai.ValidateChatResponse(Typed("text","other",Json.Array(),Json.Null()),65536),"InvalidChoice");
+ AssertEq(ai.ValidateChatResponse(Typed("text","stop",Json.Array(),Json.Parse(r#"{"total_tokens":-1}"#)),65536),"InvalidChoicesOrUsage");
+ const malformed=Typed("text","stop",Json.Array(),Json.Null());malformed.Code="unexpected";AssertEq(ai.ValidateChatResponse(malformed,65536),"InvalidResponse");
+ AssertEq(ai.ValidateChatResponse(tool,2),"InvalidJsonOrBudget");
+ const duplicateWire=ai.ParseChatResponse(r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"a","content":"b"},"finish_reason":"stop"}]}"#,65536);Assert(!duplicateWire.Ok);AssertEq(duplicateWire.Code,"InvalidJsonOrBudget");
+}

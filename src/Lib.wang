@@ -338,10 +338,35 @@ fn ValidUsage(usage: json) -> bool {
     if (Json.Type(usage) != "object") { return false; }
     return Nonnegative(usage, "prompt_tokens", 9007199254740991) && Nonnegative(usage, "completion_tokens", 9007199254740991) && Nonnegative(usage, "total_tokens", 9007199254740991);
 }
-fn FinishReason(value: json) -> bool {
-    if (Json.Type(value) != "string") { return false; }
-    const reason = Json.AsString(value);
+fn KnownFinishReason(reason: string) -> bool {
     return reason == "stop" || reason == "length" || reason == "tool_calls" || reason == "content_filter";
+}
+fn FinishReason(value: json) -> bool {
+    return Json.Type(value) == "string" && KnownFinishReason(Json.AsString(value));
+}
+// @api Validate a successful typed ChatResponse's canonical finish/usage/tool-call contract and known payload byte budget; empty string indicates valid. Not raw-wire validation. | 校验成功类型化 ChatResponse 的完成原因、用量、工具调用及已知负载字节上限；空字符串表示有效，不替代原始报文校验。
+pub fn ValidateChatResponse(response: ChatResponse, maxBytes: int32) -> string {
+    if (!response.Ok || response.Code != "") { return "InvalidResponse"; }
+    if (maxBytes < 1 || maxBytes > 1048576) { return "InvalidJsonOrBudget"; }
+    if (!KnownFinishReason(response.FinishReason)) { return "InvalidChoice"; }
+    if (!ValidUsage(response.Usage)) { return "InvalidChoicesOrUsage"; }
+    const calls = response.ToolCalls;
+    if (!ValidCalls(calls, false)) { return "InvalidToolCalls"; }
+    const finish = response.FinishReason;
+    if ((finish == "tool_calls" && Json.Len(calls) == 0) || (finish != "tool_calls" && Json.Len(calls) > 0)) { return "InvalidToolFinish"; }
+    // A typed model has already materialized JSON. Charge known semantic text
+    // bytes without serializing/deep-copying a whole synthetic response envelope.
+    // The raw parser still independently enforces raw UTF-8/JSON/budget.
+    var charge = response.Content.AsBytes().Len() as int64;
+    if (charge > maxBytes) { return "InvalidJsonOrBudget"; }
+    for i in 0..Json.Len(calls) {
+        const call = Item(calls, i);
+        charge += StringValue(call, "id").AsBytes().Len();
+        charge += StringValue(call, "function.name").AsBytes().Len();
+        charge += StringValue(call, "function.arguments").AsBytes().Len();
+        if (charge > maxBytes) { return "InvalidJsonOrBudget"; }
+    }
+    return "";
 }
 // @api Parse one completed assistant choice, retaining exact tool argument text and optional token usage. | 解析单个完整助手选项，保留工具参数原文和可选令牌统计。
 pub fn ParseChatResponse(body: string, maxBytes: int32) -> ChatResponse {
@@ -359,11 +384,12 @@ pub fn ParseChatResponse(body: string, maxBytes: int32) -> ChatResponse {
     if (!StringField(message, "content") && !NullField(message, "content")) { return FailureResponse("InvalidContent"); }
     var calls = Json.Get(message, "tool_calls");
     if (Json.Type(calls) == "null") { calls = Json.Array(); }
-    if (!ValidCalls(calls, false)) { return FailureResponse("InvalidToolCalls"); }
     const finish = Json.AsString(reason);
-    if ((finish == "tool_calls" && Json.Len(calls) == 0) || (finish != "tool_calls" && Json.Len(calls) > 0)) { return FailureResponse("InvalidToolFinish"); }
+    const response = new ChatResponse { Ok: true, Code: "", Content: StringValue(message, "content"), FinishReason: finish, ToolCalls: calls, Usage: usage };
+    const validation = ValidateChatResponse(response, maxBytes);
+    if (validation != "") { return FailureResponse(validation); }
     if (NullField(message, "content") && Json.Len(calls) == 0 && finish == "stop") { return FailureResponse("MissingContent"); }
-    return new ChatResponse { Ok: true, Code: "", Content: StringValue(message, "content"), FinishReason: finish, ToolCalls: calls, Usage: usage };
+    return response;
 }
 fn EmptyEvent(kind: string) -> StreamEvent {
     return new StreamEvent { Kind: kind, Content: "", FinishReason: "", ToolCalls: Json.Array(), Usage: Json.Null() };

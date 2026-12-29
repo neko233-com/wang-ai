@@ -17,7 +17,7 @@ Use the exact package API, not a guessed standard-library equivalent.
 
 ## Choose the API
 
-`BuildChat`, `ParseChatResponse`, `ValidateToolArguments`, `NewToolAssembler`, `FeedTools`, `FinishTools`
+`BuildChat`, `ParseChatResponse`, `ValidateChatResponse`, `ValidateToolArguments`, `NewToolAssembler`, `FeedTools`, `FinishTools`
 
 - Feed raw bytes to bounded assembler, require transport EOF plus explicit finish/DONE, then validate completed tool-specific schema and independently authorize.
 - Optional HTTPS adapter is a separate same-repo child (https/README.md and https/.agents/skills/wang-ai-https/SKILL.md): install exact HTTP root+HTTPS first then AI root+adapter; retain four-row v3 application lock.
@@ -31,3 +31,5 @@ Use the exact package API, not a guessed standard-library equivalent.
 - Start with `wang check .`; run only the affected existing test group(s): `tests/Ai.test.wang`, `tests/ToolAssembly.test.wang`.
 - Example from repo root: `wang test tests/Ai.test.wang --strict -j 1` and `wang test tests/Ai.test.wang --strict --native -j 1`. These are commands, not new verification receipts. Use only the changed test group during development; use explicit synthetic/local service fixtures and remove only owned scratch processes/files.
 - If the checked compiler or dependency rejects older syntax, migrate intentionally with tests; never disable ownership to hide a diagnostic. Do not claim TLS, live service, platform or production acceptance beyond actual evidence.
+
+- `ValidateChatResponse(response,maxBytes)` is the canonical successful typed-model contract shared with raw parser; known text bytes budget (not serialized wire length), exact tool shape/duplicate IDs/finish/usage, returns empty on valid. No duplicate serialization/parsing. Raw duplicate-key/UTF-8 checks remain independent. Exact compiler286b typed/wire contract strict VM/WBC/native1/1 each, directly affected existing parse1 VM and malformed/duplicate2 WBC; no network or provider fees.

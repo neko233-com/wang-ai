@@ -1,0 +1,108 @@
+import "../src/Lib.wang" as Ai;
+
+fn Delta(calls: string, reason: string) -> bytes {
+    return ("data: " + r#"{"choices":[{"index":0,"delta":{"tool_calls":"# + calls + r#"},"finish_reason":"# + reason + "}]}\n\n").AsBytes();
+}
+fn Done() -> bytes { return "data: [DONE]\n\n".AsBytes(); }
+fn Start() -> Ai.ToolAssembler { return Ai.NewToolAssembler(4096, 65536, 64, 4, 128, 256); }
+fn Call0() -> string {
+    return r#"[{"index":0,"id":"call_0","type":"function","function":{"name":"GetQuest","arguments":"{\"name\":\""}}]"#;
+}
+fn Complete0() -> string {
+    return r#"[{"index":0,"function":{"arguments":"甲\"}"}}]"#;
+}
+
+@Test
+fn InterleavedCallsFromSingleByteChunks() {
+    const state = Start();
+    const first = Delta(Call0(), "null");
+    const second = Delta(r#"[{"index":1,"id":"call_1","type":"function","function":{"name":"GetItem","arguments":"{\"count\":"}},{"index":0,"function":{"arguments":"甲\"}"}}]"#, "null");
+    const third = Delta(r#"[{"index":1,"function":{"arguments":"3}"}}]"#, r#""tool_calls""#);
+    for i in 0..first.Len() { Assert(Ai.FeedTools(state, first.Slice(i,i+1))); }
+    for i in 0..second.Len() { Assert(Ai.FeedTools(state, second.Slice(i,i+1))); }
+    Assert(Ai.FeedTools(state, third));
+    Assert(Ai.FeedTools(state, Done()));
+    const result = Ai.FinishTools(state);
+    Assert(result.Ok);
+    AssertEq(result.FinishReason, "tool_calls");
+    AssertEq(result.Calls.Len(), 2);
+    AssertEq(result.Calls.Get(0).Index,0);
+    AssertEq(result.Calls.Get(0).Id,"call_0");
+    AssertEq(result.Calls.Get(0).Name,"GetQuest");
+    AssertEq(result.Calls.Get(0).Arguments,r#"{"name":"甲"}"#);
+    AssertEq(result.Calls.Get(1).Index,1);
+    AssertEq(result.Calls.Get(1).Arguments,r#"{"count":3}"#);
+    result.Calls.Clear();
+    AssertEq(Ai.FinishTools(state).Calls.Len(),2);
+}
+
+@Test
+fn RejectsMissingDoneAndBadCompletionAtomically() {
+    const truncated = Start();
+    Assert(Ai.FeedTools(truncated, Delta(Call0(), "null")));
+    Assert(Ai.FeedTools(truncated, Delta(Complete0(), r#""tool_calls""#)));
+    const incomplete = Ai.FinishTools(truncated);
+    Assert(!incomplete.Ok);
+    AssertEq(incomplete.Calls.Len(),0);
+    Assert(!Ai.FeedTools(truncated,Done()));
+
+    const invalid = Start();
+    Assert(Ai.FeedTools(invalid, Delta(Call0(), "null")));
+    Assert(Ai.FeedTools(invalid, Delta(r#"[{"index":0,"function":{"arguments":"甲\"}"}},{"index":1,"id":"call_1","type":"function","function":{"name":"Other","arguments":"[1]"}}]"#,r#""tool_calls""#)));
+    Assert(Ai.FeedTools(invalid, Done()));
+    const result = Ai.FinishTools(invalid);
+    Assert(!result.Ok);
+    AssertEq(result.Code,"InvalidCompletedToolCall");
+    AssertEq(result.Calls.Len(),0);
+}
+
+@Test
+fn RejectsGapsDuplicateIdsAndIdentityChanges() {
+    const gap = Start();
+    Assert(!Ai.FeedTools(gap, Delta(r#"[{"index":1,"id":"later"}]"#,"null")));
+    AssertEq(Ai.FinishTools(gap).Code,"ToolIndexOrderOrBudget");
+    const duplicate = Start();
+    Assert(Ai.FeedTools(duplicate, Delta(Call0(),"null")));
+    Assert(!Ai.FeedTools(duplicate, Delta(r#"[{"index":1,"id":"call_0"}]"#,"null")));
+    AssertEq(Ai.FinishTools(duplicate).Code,"DuplicateToolId");
+    const changed = Start();
+    Assert(Ai.FeedTools(changed, Delta(Call0(),"null")));
+    Assert(!Ai.FeedTools(changed, Delta(r#"[{"index":0,"function":{"name":"Different"}}]"#,"null")));
+    AssertEq(Ai.FinishTools(changed).Code,"ToolIdentityChanged");
+}
+
+@Test
+fn EnforcesLimitsAndFinishSemantics() {
+    const bounded = Ai.NewToolAssembler(2048,4096,8,2,8,12);
+    Assert(!Ai.FeedTools(bounded,Delta(Call0(),"null")));
+    AssertEq(Ai.FinishTools(bounded).Code,"ToolArgumentBudget");
+    const total = Ai.NewToolAssembler(2048,4096,8,2,12,16);
+    Assert(Ai.FeedTools(total, Delta(Call0(),"null")));
+    Assert(!Ai.FeedTools(total, Delta(r#"[{"index":1,"function":{"arguments":"123456789"}}]"#,"null")));
+    AssertEq(Ai.FinishTools(total).Code,"ToolArgumentBudget");
+    const mismatch = Start();
+    Assert(Ai.FeedTools(mismatch,Delta(Call0(),"null")));
+    Assert(!Ai.FeedTools(mismatch,Delta("[]",r#""length""#)));
+    AssertEq(Ai.FinishTools(mismatch).Code,"InvalidToolFinish");
+    const noTools = Start();
+    Assert(Ai.FeedTools(noTools,Delta("[]",r#""stop""#)));
+    Assert(Ai.FeedTools(noTools,Done()));
+    const result = Ai.FinishTools(noTools);
+    Assert(result.Ok);
+    AssertEq(result.FinishReason,"stop");
+    AssertEq(result.Calls.Len(),0);
+}
+
+@Test
+fn RejectsUnknownMetadataAndTrailingMalformedData() {
+    const metadata = Start();
+    Assert(Ai.FeedTools(metadata,Delta(r#"[{"index":0,"function":{"arguments":"{}"}}]"#,r#""tool_calls""#)));
+    Assert(Ai.FeedTools(metadata,Done()));
+    Assert(!Ai.FinishTools(metadata).Ok);
+    const trailing = Start();
+    Assert(Ai.FeedTools(trailing,Delta(Call0(),"null")));
+    Assert(Ai.FeedTools(trailing,Delta(Complete0(),r#""tool_calls""#)));
+    Assert(Ai.FeedTools(trailing,Done()));
+    Assert(!Ai.FeedTools(trailing,Done()));
+    AssertEq(Ai.FinishTools(trailing).Calls.Len(),0);
+}

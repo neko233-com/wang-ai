@@ -45,13 +45,28 @@ fn main() {
 - `NewStreamDecoder` / `FeedStream` / `FinishStream` accept fragmented bytes
   (including split UTF-8), LF/CRLF lines, multiple data lines and comments.
   Events distinguish Delta, Usage, Done. Tool calls can contain partial
-  argument fragments; their index is exposed for caller-managed assembly.
+  argument fragments; their index is exposed for caller-managed assembly or the
+  checked assembler below.
   Require a terminal finish reason, at most one usage event after finish,
   and terminal `[DONE]`; refuse data or delta after terminal state. A malformed
   chunk fails closed and returns no partial events from that chunk. Earlier
   successfully yielded events remain caller-owned. Finish rejects truncated
   streams. No automatic token streaming, reconnection, HTTP chunking,
   compression, SSE reconnection fields, or multi-choice aggregation.
+- `NewToolAssembler` / `FeedTools` / `FinishTools`: consume raw SSE byte
+  chunks and publish complete tool calls only after transport EOF, an explicit
+  `tool_calls` finish reason and terminal DONE. First appearances must use
+  contiguous ascending indexes starting at zero; later fragments may interleave.
+  Identity/name must not change, IDs must be unique, each call must include
+  function type/name/ID by completion. Whole argument strings are preserved
+  exactly and checked as JSON objects. Non-tool finish with pending calls,
+  missing metadata, duplicate IDs, truncation, trailing invalid data and
+  byte/fragment limit overflow poison the assembler; failures return no calls.
+  Limits: 64 calls, 256 KiB per call, 1 MiB aggregate argument bytes and
+  4,096 nonempty fragments per call, plus decoder stream limits. No partial
+  call result is exposed through the feed API. Use the raw decoder separately
+  for incremental display text; final call data is not authorization or execution.
+  The assembler is single-owner; never mutate its internal state.
 - JSON input is checked as UTF-8, with bounded scanner depth (48), token count
   (100,000), document bytes (1 MiB maximum), key length (4 KiB maximum)
   and duplicate decoded object-key rejection. Integer values must fit signed
@@ -72,14 +87,16 @@ fn main() {
 ```sh
 wang test tests/Ai.test.wang --strict -j 1
 wang test tests/Ai.test.wang --strict --native -j 1
+wang test tests/ToolAssembly.test.wang --strict -j 1
+wang test tests/ToolAssembly.test.wang --strict --native -j 1
 wang run tools/GenerateApi.wang
 ```
 
 Current local Wang 1.0.9 syntax (immutable `const`, mutable `var`, `@Test`),
-Apple Silicon macOS: 8 VM tests and 8 native tests passed, zero unsupported.
+Apple Silicon macOS: 8 original VM and 8 original native tests passed at the decoder stage, plus 5 VM and 5 native focused assembler tests, zero unsupported. Strict package and assembler consumer checks pass.
 Real malformed JSON, escaped duplicate keys, numeric overflow, malformed UTF-8,
 tool linkage, exact usage, split byte streams and terminal validation were
-tested with offline synthetic fixtures. The six public function signatures
+tested with offline synthetic fixtures. The nine public function signatures
 have deterministic generated English/Chinese HTML; class fields are not
 individually documented by this generator. No external network, real provider,
 paid calls, TLS, native network I/O, WBC or Linux/Windows tests were performed.

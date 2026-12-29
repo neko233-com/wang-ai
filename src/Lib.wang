@@ -412,3 +412,150 @@ pub fn FeedStream(state: StreamDecoder, chunk: bytes) -> StreamBatch {
 pub fn FinishStream(state: StreamDecoder) -> bool {
     return state.Finish();
 }
+
+// Completed calls contain data only. The consumer is solely responsible for schema,
+// authorization, consent and dispatch; this assembler never executes a tool.
+pub class CompletedToolCall {
+    Index: int32;
+    Id: string;
+    Name: string;
+    Arguments: string;
+}
+pub class ToolAssembly {
+    Ok: bool;
+    Code: string;
+    FinishReason: string;
+    Calls: List<CompletedToolCall>;
+}
+class ToolAccumulator {
+    Id: string;
+    Name: string;
+    TypeSeen: bool;
+    Fragments: List<string>;
+    ArgumentBytes: int32;
+
+    fn Append(call: json, perCall: int32, remaining: int32) -> string {
+        const id = StringValue(call, "id");
+        const kind = StringValue(call, "type");
+        const function = Json.Get(call, "function");
+        const name = StringValue(function, "name");
+        const fragment = StringValue(function, "arguments");
+        if (id != "" && self.Id != "" && self.Id != id) { return "ToolIdentityChanged"; }
+        if (name != "" && self.Name != "" && self.Name != name) { return "ToolIdentityChanged"; }
+        const size = fragment.AsBytes().Len();
+        if (size > perCall-self.ArgumentBytes || size > remaining) { return "ToolArgumentBudget"; }
+        if (size > 0 && self.Fragments.Len() >= 4096) { return "ToolFragmentBudget"; }
+        if (id != "") { self.Id = id; }
+        if (name != "") { self.Name = name; }
+        if (kind == "function") { self.TypeSeen = true; }
+        if (size > 0) {
+            self.Fragments.Push(fragment);
+            self.ArgumentBytes += size;
+        }
+        return "";
+    }
+}
+pub class ToolAssembler {
+    Decoder: StreamDecoder;
+    Pending: List<ToolAccumulator>;
+    Valid: bool;
+    Error: string;
+    FinishReason: string;
+    MaxCalls: int32;
+    PerCall: int32;
+    TotalLimit: int32;
+    TotalArguments: int32;
+
+    fn Fail(code: string) -> bool {
+        self.Valid = false;
+        self.Error = code;
+        self.Pending.Clear();
+        return false;
+    }
+    fn AppendCalls(calls: json) -> bool {
+        var i: int64 = 0;
+        while (i < Json.Len(calls)) {
+            const call = Item(calls, i);
+            const index = Json.AsI64(Json.Get(call, "index")) as int32;
+            if (index >= self.MaxCalls || index > self.Pending.Len()) { return self.Fail("ToolIndexOrderOrBudget"); }
+            if (index == self.Pending.Len()) {
+                self.Pending.Push(new ToolAccumulator { Id: "", Name: "", TypeSeen: false, Fragments: List.New(), ArgumentBytes: 0 });
+            }
+            const current = self.Pending.Get(index);
+            const oldSize = current.ArgumentBytes;
+            const code = current.Append(call, self.PerCall, self.TotalLimit-self.TotalArguments);
+            if (code != "") { return self.Fail(code); }
+            self.TotalArguments += current.ArgumentBytes-oldSize;
+            if (current.Id != "") {
+                var j: int32 = 0;
+                while (j < self.Pending.Len()) {
+                    if (j != index && self.Pending.Get(j).Id == current.Id) { return self.Fail("DuplicateToolId"); }
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+        return true;
+    }
+    // Decoder validates event shape, terminal ordering and exact UTF-8 bytes.
+    fn Feed(chunk: bytes) -> bool {
+        if (!self.Valid) { return false; }
+        const batch = self.Decoder.Feed(chunk);
+        if (!batch.Ok) { return self.Fail(batch.Code); }
+        var i: int32 = 0;
+        while (i < batch.Events.Len()) {
+            const event = batch.Events.Get(i);
+            if (event.Kind == "Delta") {
+                if (!self.AppendCalls(event.ToolCalls)) { return false; }
+                if (event.FinishReason != "") {
+                    self.FinishReason = event.FinishReason;
+                    if ((self.Pending.Len() > 0) != (self.FinishReason == "tool_calls")) { return self.Fail("InvalidToolFinish"); }
+                }
+            }
+            i += 1;
+        }
+        return true;
+    }
+    fn Finish() -> ToolAssembly {
+        const result: List<CompletedToolCall> = List.New();
+        if (!self.Valid) { return new ToolAssembly { Ok: false, Code: self.Error, FinishReason: "", Calls: result }; }
+        if (!self.Decoder.Finish()) {
+            self.Fail(self.Decoder.Error);
+            return new ToolAssembly { Ok: false, Code: self.Error, FinishReason: "", Calls: result };
+        }
+        // Validate every completed argument before publishing any call.
+        var i: int32 = 0;
+        while (i < self.Pending.Len()) {
+            const current = self.Pending.Get(i);
+            const arguments = current.Fragments.Join("");
+            if (current.Id == "" || current.Name == "" || !current.TypeSeen || !ValidateToolArguments(arguments, self.PerCall)) {
+                self.Fail("InvalidCompletedToolCall");
+                return new ToolAssembly { Ok: false, Code: self.Error, FinishReason: "", Calls: result };
+            }
+            i += 1;
+        }
+        i = 0;
+        while (i < self.Pending.Len()) {
+            const current = self.Pending.Get(i);
+            result.Push(new CompletedToolCall { Index: i, Id: current.Id, Name: current.Name, Arguments: current.Fragments.Join("") });
+            i += 1;
+        }
+        return new ToolAssembly { Ok: true, Code: "", FinishReason: self.FinishReason, Calls: result };
+    }
+}
+// @api Allocate a single-owner SSE tool assembler with explicit event, stream, call and argument-byte limits. | 创建单所有者 SSE 工具调用组装器，显式限制事件、流、调用数量及参数字节数。
+pub fn NewToolAssembler(maxEventBytes: int32, maxTotalBytes: int64, maxEvents: int32, maxCalls: int32, perCallBytes: int32, totalArgumentBytes: int32) -> ToolAssembler {
+    const decoder = NewStreamDecoder(maxEventBytes, maxTotalBytes, maxEvents);
+    const valid = decoder.Valid && maxCalls >= 1 && maxCalls <= 64 && perCallBytes >= 2 && perCallBytes <= 262144 && totalArgumentBytes >= perCallBytes && totalArgumentBytes <= 1048576;
+    var code = "";
+    if (!valid) { code = "InvalidToolAssemblerLimits"; }
+    return new ToolAssembler { Decoder: decoder, Pending: List.New(), Valid: valid, Error: code, FinishReason: "", MaxCalls: maxCalls, PerCall: perCallBytes, TotalLimit: totalArgumentBytes, TotalArguments: 0 };
+}
+// @api Feed raw fragmented SSE bytes without publishing partial tool calls or invoking tools. | 输入分包 SSE 原始字节，不发布未完成调用也不执行工具。
+pub fn FeedTools(state: ToolAssembler, chunk: bytes) -> bool {
+    return state.Feed(chunk);
+}
+// @api After transport EOF, require finish plus DONE and return only validated complete ordered calls; no execution. | 传输 EOF 后验证结束原因与 DONE，仅返回已验证完整有序调用，不执行。
+pub fn FinishTools(state: ToolAssembler) -> ToolAssembly {
+    return state.Finish();
+}

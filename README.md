@@ -108,3 +108,5 @@ shape rather than claiming universal provider compatibility.
 
 Public main. Decoder ownership mutation now resides in its single-owner class; strict package check passes without ownership bypass.
 MIT license.
+
+Optional [wang-ai-https](https/README.md) is a separate native Linux x64 TLS1.3 adapter for bounded Chat Completions JSON and completed SSE tool assembly. Root remains transport-independent; child uses independently trusted endpoint/DER CA and exact installed dependency snapshots, no automatic provider call, tool execution, retry or plaintext fallback.

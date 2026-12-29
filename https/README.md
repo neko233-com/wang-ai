@@ -1,0 +1,34 @@
+# wang-ai-https (opt-in native adapter)
+
+Separate `wang-ai/https` package; root `wang-ai` remains transport-independent, without networking, credentials or TLS dependencies. This adapter combines the checked root Chat Completions JSON/SSE protocol with the verified optional `wang-http/https` transport. Explicit native Linux x64 musl TLS1.3 only, not VM/WBC, other platforms, real provider or public trust-store support.
+
+## Use
+
+- `NewEndpoint(url, dialEndpoint, trustedName, caDer, timeoutMs, maxResponseBytes)` receives independent trusted deployment configuration, not a user-supplied URL-derived allowlist: URI certificate hostname, exact numeric IPv4:port target with matching port, single explicit DER CA. Certificate bytes are bounded and copied; no bearer token is stored in endpoint.
+- `CallChat(endpoint, bearerToken, model, messagesJson, toolsJson, maxCompletionTokens, maxRequestBytes)` builds and validates the non-streaming one-choice request. Sends fixed JSON content-type, JSON Accept, Bearer authorization only after authenticated TLS. A valid result preserves checked content, finish reason, exact tool arguments and usage. Does not execute or authorize tool calls.
+- `CallTools(..., maxEventBytes, maxEvents, maxCalls, perCallBytes, totalArgumentBytes)` builds an SSE request and validates the complete bounded HTTP body using the root assembler. Complete calls only after terminal finish plus `[DONE]`; malformed/truncated/over-budget returns zero calls. This is **not live network token streaming**. No tool execution.
+- Token is conservative ASCII Bearer token68, 1–4096 bytes; whitespace, CR/LF, internal padding and empty tokens fail before dial. Do not log credentials, prompts, request/response bodies, provider errors or tool arguments. Errors are fixed diagnostic codes without raw secrets. No credential lookup, provider-specific auth mechanism, billing, or live provider call occurs automatically.
+- Network deadline 1–60000 ms, max request 1 MiB wire, response wire cap 128 B–4 MiB; JSON decoder up to 1 MiB, SSE limits explicit. Reject mismatched media types, non-identity content coding, unknown framing, invalid UTF-8/JSON, missing DONE. `TransportOk` represents complete framed HTTP, not application validity or 2xx. `UnknownOutcome=true` on dispatch transport or malformed response; even known HTTP error is not an application exactly-once or billing guarantee. No retries or redirects or plaintext/trust fallback. Use external authorization and reconcile unknown writes before issuing a new request.
+
+## Immutable package installation
+
+The child declares the same origin/branch root `ai` without a circular root pin. External `https` and its root `http` are locked at exact `76aa1faa26665c7aea378f7d384d2caf575b30d1` (runtime identical to tested 2ed83e6). Create a consumer manifest first with:
+
+```toml
+[dependencies]
+https = { git_package = { origin = "https://github.com/neko233-com/wang-http", branch = "main", subdir = "https" } }
+```
+
+`wang get . --install https --commit 76aa1faa26665c7aea378f7d384d2caf575b30d1` provisions this exact graph. Then add:
+
+```toml
+adapter = { git_package = { origin = "https://github.com/neko233-com/wang-ai", branch = "main", subdir = "https" } }
+```
+
+`wang get . --install adapter --commit <reviewed exact AI package commit>` installs the second source. The v3 consumer lock has two exact snapshots, four rows (`ai`, `adapter`, `http`, `https`), and ordinary offline `wang check . --ownership` / `wang build-bin .` consume the fixed graph. No runtime floating references. Current exact installer acquires a named ref only if it still points to requested commit or the exact snapshot is already installed; once main advances a new cold cache cannot acquire a historical tip by this API alone. Preserve the approved shared cache, never silently repin or rewrite tags. This documented core limitation is distinct from runtime behavior.
+
+## Local native verification
+
+`./scripts/RunNativeGate.sh <reviewed exact public AI commit>` verifies exact two-snapshot lock, compiles the trusted Wang TLS archive offline, builds ordinary native static consumer and independent Go TLS1.3 synthetic loopback peer, generates disposable keys, runs cached Kiri Linux x64 with 1 CPU/256 MiB/network-none and cleans only own scratch. No external provider, credentials, tool execution or paid calls. Do not use insecure workaround if the target or archive is unavailable.
+
+Source/fixture strict ownership check passed against the exact installed HTTP root/HTTPS snapshot and existing reviewed AI root (12 modules, 390 functions, 63 structs). Native acceptance remains pending the exact public application lock gate below; no production claim.

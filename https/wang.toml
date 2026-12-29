@@ -1,0 +1,9 @@
+[package]
+name = "wang-ai-https"
+version = "0.1.0"
+entry = "src/Lib.wang"
+description = "Optional bounded native HTTPS adapter for OpenAI-compatible Chat Completions and complete SSE tool calls"
+
+[dependencies]
+ai = { git = "https://github.com/neko233-com/wang-ai", branch = "main" }
+https = { git_package = { origin = "https://github.com/neko233-com/wang-http", branch = "main", subdir = "https" } }

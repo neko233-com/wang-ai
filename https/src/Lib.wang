@@ -1,0 +1,109 @@
+// Optional native HTTPS adapter; no external provider is called implicitly.
+import ai;
+import https;
+import utf8;
+
+pub class Endpoint {
+    Valid:bool;
+    Url:string;
+    DialEndpoint:string;
+    TrustedName:string;
+    CaDer:bytes;
+    TimeoutMs:int32;
+    MaxResponseBytes:int32;
+}
+pub class ChatResult {
+    Ok:bool;
+    TransportOk:bool;
+    UnknownOutcome:bool;
+    HttpStatus:int64;
+    Code:string;
+    Response:ai.ChatResponse;
+}
+pub class ToolsResult {
+    Ok:bool;
+    TransportOk:bool;
+    UnknownOutcome:bool;
+    HttpStatus:int64;
+    Code:string;
+    Assembly:ai.ToolAssembly;
+}
+// Configuration contains no credential; the trusted endpoint policy is checked
+// before every request by the HTTPS transport. Caller supplies all trust inputs.
+pub fn NewEndpoint(url:string,dialEndpoint:string,trustedName:string,caDer:bytes,timeoutMs:int32,maxResponseBytes:int32) -> Endpoint {
+    const valid=url.Len()>0 && url.Len()<=4096 && dialEndpoint.Len()>0 && dialEndpoint.Len()<=32 && trustedName.Len()>0 && trustedName.Len()<=253 && caDer.Len()>0 && caDer.Len()<=16384 && timeoutMs>=1 && timeoutMs<=60000 && maxResponseBytes>=128 && maxResponseBytes<=4194304;
+    var certificate=Bytes.New(0);
+    if (valid) { certificate=caDer.Slice(0,caDer.Len()); }
+    return new Endpoint { Valid:valid, Url:url, DialEndpoint:dialEndpoint, TrustedName:trustedName, CaDer:certificate, TimeoutMs:timeoutMs, MaxResponseBytes:maxResponseBytes };
+}
+fn BearerValid(token:string) -> bool {
+    if (token.Len()<1 || token.Len()>4096) { return false; }
+    const raw=token.AsBytes();
+    if (raw.Len()>4096) { return false; }
+    var padding=false;
+    var count:int32=0;
+    for i in 0..raw.Len() {
+        const c=raw[i] as int32;
+        if (c==61) { padding=true; continue; }
+        if (padding || !((c>=65 && c<=90) || (c>=97 && c<=122) || (c>=48 && c<=57) || c==45 || c==46 || c==95 || c==126 || c==43 || c==47)) { return false; }
+        count+=1;
+    }
+    return count>0;
+}
+fn RequestHeaders(token:string,eventStream:bool) -> Map<string,string> {
+    var headers:Map<string,string> = Map.New();
+    headers.Set("Authorization","Bearer "+token);
+    headers.Set("Content-Type","application/json");
+    if (eventStream) { headers.Set("Accept","text/event-stream"); } else { headers.Set("Accept","application/json"); }
+    return headers;
+}
+fn ContentMatches(headers:Map<string,string>,want:string) -> bool {
+    if (!headers.Has("content-type")) { return false; }
+    if (headers.Has("content-encoding") && headers.Get("content-encoding").Trim().ToLower()!="identity") { return false; }
+    const parts=headers.Get("content-type").Split(";");
+    if (parts.Len()<1 || parts.Len()>2 || parts.Get(0).Trim().ToLower()!=want) { return false; }
+    if (parts.Len()==2) {
+        const charset=parts.Get(1).Trim().ToLower();
+        if (charset!="charset=utf-8" && charset!="charset=\"utf-8\"") { return false; }
+    }
+    return true;
+}
+fn ChatFailure(code:string,transport:bool,unknown:bool,status:int64) -> ChatResult {
+    return new ChatResult { Ok:false, TransportOk:transport, UnknownOutcome:unknown, HttpStatus:status, Code:code, Response:new ai.ChatResponse { Ok:false, Code:code, Content:"", FinishReason:"", ToolCalls:Json.Array(), Usage:Json.Null() } };
+}
+fn ToolsFailure(code:string,transport:bool,unknown:bool,status:int64) -> ToolsResult {
+    return new ToolsResult { Ok:false, TransportOk:transport, UnknownOutcome:unknown, HttpStatus:status, Code:code, Assembly:new ai.ToolAssembly { Ok:false, Code:code, FinishReason:"", Calls:List.New() } };
+}
+// Non-streaming one-choice result only. A bearer token is never retained in a
+// result, logged, or interpolated into a diagnostic. No automatic retry.
+pub fn CallChat(endpoint:Endpoint,bearerToken:string,model:string,messagesJson:string,toolsJson:string,maxCompletionTokens:int32,maxRequestBytes:int32) -> ChatResult {
+    if (!endpoint.Valid || !BearerValid(bearerToken)) { return ChatFailure("InvalidEndpointOrAuthorization",false,false,0); }
+    const request=ai.BuildChat(model,messagesJson,toolsJson,false,maxCompletionTokens,maxRequestBytes);
+    if (!request.Ok) { return ChatFailure(request.Code,false,false,0); }
+    const transport=https.FetchBytesBounded("POST",endpoint.Url,RequestHeaders(bearerToken,false),request.Body.AsBytes(),endpoint.DialEndpoint,endpoint.TrustedName,endpoint.CaDer,endpoint.TimeoutMs,endpoint.MaxResponseBytes);
+    if (!transport.TransportOk) { return ChatFailure("Transport:"+transport.Response.Error,false,transport.UnknownOutcome,transport.Response.Status); }
+    const status=transport.Response.Status;
+    if (!transport.Response.Ok) { return ChatFailure("HttpStatus",true,false,status); }
+    if (!ContentMatches(transport.Response.Headers,"application/json") || !utf8.valid(transport.Response.Body)) { return ChatFailure("InvalidResponseContent",true,true,status); }
+    const response=ai.ParseChatResponse(transport.Response.Body.AsString(),Math.Imin(1048576,endpoint.MaxResponseBytes) as int32);
+    if (!response.Ok) { return ChatFailure(response.Code,true,true,status); }
+    return new ChatResult { Ok:true, TransportOk:true, UnknownOutcome:false, HttpStatus:status, Code:"", Response:response };
+}
+// Complete bounded SSE HTTP body only, never live network streaming. The root
+// assembler validates all tool fragments and terminal DONE before publication.
+pub fn CallTools(endpoint:Endpoint,bearerToken:string,model:string,messagesJson:string,toolsJson:string,maxCompletionTokens:int32,maxRequestBytes:int32,maxEventBytes:int32,maxEvents:int32,maxCalls:int32,perCallBytes:int32,totalArgumentBytes:int32) -> ToolsResult {
+    if (!endpoint.Valid || !BearerValid(bearerToken)) { return ToolsFailure("InvalidEndpointOrAuthorization",false,false,0); }
+    var assembler=ai.NewToolAssembler(maxEventBytes,endpoint.MaxResponseBytes as int64,maxEvents,maxCalls,perCallBytes,totalArgumentBytes);
+    if (!assembler.Valid) { return ToolsFailure("InvalidToolAssemblerLimits",false,false,0); }
+    const request=ai.BuildChat(model,messagesJson,toolsJson,true,maxCompletionTokens,maxRequestBytes);
+    if (!request.Ok) { return ToolsFailure(request.Code,false,false,0); }
+    const transport=https.FetchBytesBounded("POST",endpoint.Url,RequestHeaders(bearerToken,true),request.Body.AsBytes(),endpoint.DialEndpoint,endpoint.TrustedName,endpoint.CaDer,endpoint.TimeoutMs,endpoint.MaxResponseBytes);
+    if (!transport.TransportOk) { return ToolsFailure("Transport:"+transport.Response.Error,false,transport.UnknownOutcome,transport.Response.Status); }
+    const status=transport.Response.Status;
+    if (!transport.Response.Ok) { return ToolsFailure("HttpStatus",true,false,status); }
+    if (!ContentMatches(transport.Response.Headers,"text/event-stream")) { return ToolsFailure("InvalidResponseContent",true,true,status); }
+    if (!ai.FeedTools(assembler,transport.Response.Body)) { return ToolsFailure(ai.FinishTools(assembler).Code,true,true,status); }
+    const result=ai.FinishTools(assembler);
+    if (!result.Ok) { return ToolsFailure(result.Code,true,true,status); }
+    return new ToolsResult { Ok:true, TransportOk:true, UnknownOutcome:false, HttpStatus:status, Code:"", Assembly:result };
+}

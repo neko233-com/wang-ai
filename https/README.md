@@ -19,13 +19,13 @@ The child declares the same origin/branch root `ai` without a circular root pin.
 https = { git_package = { origin = "https://github.com/neko233-com/wang-http", branch = "main", subdir = "https" } }
 ```
 
-`wang get . --install https --commit 76aa1faa26665c7aea378f7d384d2caf575b30d1` provisions this exact graph. Then add:
+`wang get . --install https --commit 76aa1faa26665c7aea378f7d384d2caf575b30d1 --reachable` provisions this exact graph. Then add:
 
 ```toml
 adapter = { git_package = { origin = "https://github.com/neko233-com/wang-ai", branch = "main", subdir = "https" } }
 ```
 
-`wang get . --install adapter --commit <reviewed exact AI package commit>` installs the second source. The v3 consumer lock has two exact snapshots, four rows (`ai`, `adapter`, `http`, `https`), and ordinary offline `wang check . --ownership` / `wang build-bin .` consume the fixed graph. No runtime floating references. Current exact installer acquires a named ref only if it still points to requested commit or the exact snapshot is already installed; once main advances a new cold cache cannot acquire a historical tip by this API alone. Preserve the approved shared cache, never silently repin or rewrite tags. This documented core limitation is distinct from runtime behavior.
+`wang get . --install adapter --commit <reviewed exact AI package commit> --reachable` installs the second source. The v3 consumer lock has two exact snapshots, four rows (`ai`, `adapter`, `http`, `https`), and ordinary offline `wang check . --ownership` / `wang build-bin .` consume the fixed graph. No runtime floating references. Wang main [a1e0a916](https://github.com/neko233-com/wang-mig/commit/a1e0a91605b6e08c029f0044db3138517bb25dff) or newer explicitly accepts a cold historical named branch commit using `--reachable`: bounded depth 512, exact unchanged authorized tip ancestry, no arbitrary SHA fetch or implicit repin. Older compilers are tip-exact only. A proven real cold public install recovered the historical AI pin 62e987c (main had advanced) plus exact external HTTP/HTTPS pin 76aa1fa, then performed offline strict check and pure invalid-trust admission; four-row lock SHA256 `c388e806894f24cc830c935edc9c2aa2cefcd43643d914e967377e0f45b456bf` unchanged, 900 KiB owned cache removed. Preserve approved shared cache and lock, no automatic repin or tag rewrite.
 
 ## Local native verification
 

@@ -25,9 +25,9 @@ MANIFEST
 cd "$scratch/app"
 # Explicitly provision the independent immutable HTTPS graph first.
 http_pin="76aa1faa26665c7aea378f7d384d2caf575b30d1"
-"$scratch/wang" get . --install https --commit "$http_pin"
+"$scratch/wang" get . --install https --commit "$http_pin" --reachable
 printf 'adapter = { git_package = { origin = "https://github.com/neko233-com/wang-ai", branch = "main", subdir = "https" } }\n' >> wang.toml
-"$scratch/wang" get . --install adapter --commit "$pin"
+"$scratch/wang" get . --install adapter --commit "$pin" --reachable
 python3 -B -c 'import sys,tomllib; o=tomllib.load(open("wang.lock","rb")); rows={r["name"]:r for r in o["packages"]}; assert o["version"]==3 and set(rows)=={"ai","adapter","http","https"} and rows["https"]["subdir"]==rows["adapter"]["subdir"]=="https" and all(rows[k]["commit"]==sys.argv[1] and rows[k]["git"]=="https://github.com/neko233-com/wang-ai" for k in ["ai","adapter"]) and all(rows[k]["commit"]==sys.argv[2] and rows[k]["git"]=="https://github.com/neko233-com/wang-http" for k in ["http","https"]); print("exact two-snapshot four-package application lock",sys.argv[1],sys.argv[2])' "$pin" "$http_pin"
 "$scratch/wang" check --ownership
 CC_x86_64_unknown_linux_musl="$tlsdir/cc-musl" AR_x86_64_unknown_linux_musl="$tlsdir/ar-musl" \

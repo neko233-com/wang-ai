@@ -43,6 +43,88 @@ pub class StreamDecoder {
     Total: int64;
     MaxEvents: int32;
     EventCount: int32;
+
+    fn FailureBatch(code: string) -> StreamBatch {
+        self.Valid = false;
+        self.Error = code;
+        return new StreamBatch { Ok: false, Code: code, Events: List.New(), Done: false };
+    }
+    fn ProcessLine() -> StreamEvent {
+        var end = self.LineLength;
+        if (end > 0 && self.Line[end-1] == 13) { end -= 1; }
+        const data = self.Line.Slice(0, end);
+        self.LineLength = 0;
+        if (!utf8.valid(data)) { return InternalError("InvalidUtf8"); }
+        if (end == 0) {
+            if (!self.HasData) { return EmptyEvent("Ignore"); }
+            if (self.Done || self.EventCount >= self.MaxEvents) { return InternalError("StreamEventLimitOrDone"); }
+            const event = ParseEvent(self.Data, self.Limit);
+            if (event.Kind == "Error") { return InternalError("InvalidEvent"); }
+            if (event.Kind == "Done" && !self.SawFinish) { return InternalError("DoneBeforeFinish"); }
+            if (event.Kind == "Usage") {
+                if (!self.SawFinish || self.SawUsage) { return InternalError("InvalidUsageOrder"); }
+                self.SawUsage = true;
+            }
+            if (event.Kind == "Delta") {
+                if (self.SawFinish) { return InternalError("DeltaAfterFinish"); }
+                if (event.FinishReason != "") { self.SawFinish = true; }
+            }
+            self.Data = "";
+            self.DataBytes = 0;
+            self.HasData = false;
+            self.EventCount += 1;
+            if (event.Kind == "Done") { self.Done = true; }
+            return event;
+        }
+        const text = data.AsString();
+        if (text.StartsWith(":")) { return EmptyEvent("Ignore"); }
+        if (!text.StartsWith("data:") && text != "data") { return EmptyEvent("Ignore"); }
+        if (self.Done) { return InternalError("DataAfterDone"); }
+        var part = "";
+        if (text.StartsWith("data:")) {
+            part = text.Substr(5, text.Len()-5);
+            if (part.StartsWith(" ")) { part = part.Substr(1, part.Len()-1); }
+        }
+        const length = part.AsBytes().Len();
+        var separator: int32 = 0;
+        if (self.HasData) { separator = 1; }
+        if (length > self.Limit - self.DataBytes - separator) { return InternalError("EventBudget"); }
+        if (self.HasData) { self.Data += "\n"; }
+        self.Data += part;
+        self.HasData = true;
+        self.DataBytes += length + separator;
+        return EmptyEvent("Ignore");
+    }
+    fn Feed(chunk: bytes) -> StreamBatch {
+        if (!self.Valid) { return self.FailureBatch(self.Error); }
+        if (chunk.Len() as int64 > self.TotalLimit - self.Total) { return self.FailureBatch("StreamBudget"); }
+        self.Total += chunk.Len() as int64;
+        const events: List<StreamEvent> = List.New();
+        var i: int32 = 0;
+        while (i < chunk.Len()) {
+            const value = chunk[i];
+            if (value == 10) {
+                const event = self.ProcessLine();
+                if (event.Kind == "Error") { return self.FailureBatch(event.FinishReason); }
+                if (event.Kind != "Ignore") { events.Push(event); }
+            } else {
+                if (self.LineLength >= self.Limit) { return self.FailureBatch("LineBudget"); }
+                self.Line[self.LineLength] = value;
+                self.LineLength += 1;
+            }
+            i += 1;
+        }
+        return new StreamBatch { Ok: true, Code: "", Events: events, Done: self.Done };
+    }
+    fn Finish() -> bool {
+        if (!self.Valid) { return false; }
+        if (!self.Done || self.LineLength != 0 || self.HasData) {
+            self.Valid = false;
+            self.Error = "TruncatedStream";
+            return false;
+        }
+        return true;
+    }
 }
 fn FailureRequest(code: string) -> ChatRequest {
     return new ChatRequest { Ok: false, Code: code, Body: "" };
@@ -286,6 +368,9 @@ pub fn ParseChatResponse(body: string, maxBytes: int32) -> ChatResponse {
 fn EmptyEvent(kind: string) -> StreamEvent {
     return new StreamEvent { Kind: kind, Content: "", FinishReason: "", ToolCalls: Json.Array(), Usage: Json.Null() };
 }
+fn InternalError(code: string) -> StreamEvent {
+    return new StreamEvent { Kind: "Error", Content: "", FinishReason: code, ToolCalls: Json.Array(), Usage: Json.Null() };
+}
 fn ParseEvent(data: string, maxBytes: int32) -> StreamEvent {
     if (data == "[DONE]") { return EmptyEvent("Done"); }
     if (!ValidJson(data, maxBytes)) { return EmptyEvent("Error"); }
@@ -310,11 +395,6 @@ fn ParseEvent(data: string, maxBytes: int32) -> StreamEvent {
     if (!ValidCalls(calls, true)) { return EmptyEvent("Error"); }
     return new StreamEvent { Kind: "Delta", Content: StringValue(delta, "content"), FinishReason: StringValue(choice, "finish_reason"), ToolCalls: calls, Usage: usage };
 }
-fn FailureBatch(state: StreamDecoder, code: string) -> StreamBatch {
-    state.Valid = false;
-    state.Error = code;
-    return new StreamBatch { Ok: false, Code: code, Events: List.New(), Done: false };
-}
 // @api Allocate a bounded single-owner incremental SSE decoder with per-event, total-byte and event-count limits. | 创建单所有者增量 SSE 解码器，限制每事件、总字节数及事件数量。
 pub fn NewStreamDecoder(maxEventBytes: int32, maxTotalBytes: int64, maxEvents: int32) -> StreamDecoder {
     const valid = maxEventBytes >= 16 && maxEventBytes <= 1048576 && maxTotalBytes >= maxEventBytes as int64 && maxTotalBytes <= 67108864 && maxEvents >= 1 && maxEvents <= 65536;
@@ -324,81 +404,11 @@ pub fn NewStreamDecoder(maxEventBytes: int32, maxTotalBytes: int64, maxEvents: i
     if (!valid) { error = "InvalidStreamLimits"; }
     return new StreamDecoder { Valid: valid, Error: error, Done: false, SawFinish: false, SawUsage: false, Line: Bytes.New(size), LineLength: 0, Data: "", DataBytes: 0, HasData: false, Limit: size, TotalLimit: maxTotalBytes, Total: 0, MaxEvents: maxEvents, EventCount: 0 };
 }
-fn ProcessLine(state: StreamDecoder, events: List<StreamEvent>) -> string {
-    var end = state.LineLength;
-    if (end > 0 && state.Line[end-1] == 13) { end -= 1; }
-    const data = state.Line.Slice(0, end);
-    state.LineLength = 0;
-    if (!utf8.valid(data)) { return "InvalidUtf8"; }
-    if (end == 0) {
-        if (!state.HasData) { return ""; }
-        if (state.Done || state.EventCount >= state.MaxEvents) { return "StreamEventLimitOrDone"; }
-        const event = ParseEvent(state.Data, state.Limit);
-        if (event.Kind == "Error") { return "InvalidEvent"; }
-        if (event.Kind == "Done" && !state.SawFinish) { return "DoneBeforeFinish"; }
-        if (event.Kind == "Usage") {
-            if (!state.SawFinish || state.SawUsage) { return "InvalidUsageOrder"; }
-            state.SawUsage = true;
-        }
-        if (event.Kind == "Delta") {
-            if (state.SawFinish) { return "DeltaAfterFinish"; }
-            if (event.FinishReason != "") { state.SawFinish = true; }
-        }
-        state.Data = "";
-        state.DataBytes = 0;
-        state.HasData = false;
-        state.EventCount += 1;
-        if (event.Kind == "Done") { state.Done = true; }
-        events.Push(event);
-        return "";
-    }
-    const text = data.AsString();
-    if (text.StartsWith(":")) { return ""; }
-    if (!text.StartsWith("data:") && text != "data") { return ""; }
-    if (state.Done) { return "DataAfterDone"; }
-    var part = "";
-    if (text.StartsWith("data:")) {
-        part = text.Substr(5, text.Len()-5);
-        if (part.StartsWith(" ")) { part = part.Substr(1, part.Len()-1); }
-    }
-    const length = part.AsBytes().Len();
-    var separator: int32 = 0;
-    if (state.HasData) { separator = 1; }
-    if (length > state.Limit - state.DataBytes - separator) { return "EventBudget"; }
-    if (state.HasData) { state.Data += "\n"; }
-    state.Data += part;
-    state.HasData = true;
-    state.DataBytes += length + separator;
-    return "";
-}
 // @api Feed arbitrary byte chunks, preserving split UTF-8 lines and yielding checked delta/usage/DONE events. | 输入任意字节块，保留切分 UTF-8 行并返回经过检查的增量、用量及结束事件。
 pub fn FeedStream(state: StreamDecoder, chunk: bytes) -> StreamBatch {
-    if (!state.Valid) { return FailureBatch(state, state.Error); }
-    if (chunk.Len() as int64 > state.TotalLimit - state.Total) { return FailureBatch(state, "StreamBudget"); }
-    state.Total += chunk.Len() as int64;
-    const events: List<StreamEvent> = List.New();
-    var i: int32 = 0;
-    while (i < chunk.Len()) {
-        const value = chunk[i];
-        if (value == 10) {
-            const error = ProcessLine(state, events);
-            if (error != "") { return FailureBatch(state, error); }
-        } else {
-            if (state.LineLength >= state.Limit) { return FailureBatch(state, "LineBudget"); }
-            state.Line[state.LineLength] = value;
-            state.LineLength += 1;
-        }
-        i += 1;
-    }
-    return new StreamBatch { Ok: true, Code: "", Events: events, Done: state.Done };
+    return state.Feed(chunk);
 }
 // @api Require a complete SSE stream with terminal DONE and no partial line or event. | 验证 SSE 完整收到 DONE 且无未完成行或事件。
 pub fn FinishStream(state: StreamDecoder) -> bool {
-    if (!state.Valid) { return false; }
-    if (!state.Done || state.LineLength != 0 || state.HasData) {
-        state.Valid = false;
-        state.Error = "TruncatedStream";
-        return false;
-    }
-    return true;
+    return state.Finish();
 }

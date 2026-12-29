@@ -89,5 +89,5 @@ For new OpenAI-specific integrations, the Responses API is a separate protocol;
 this SDK deliberately targets the widely used Chat Completions-compatible
 shape rather than claiming universal provider compatibility.
 
-Local repository only. Publication and dependency pins await owner approval.
+Public main. Decoder ownership mutation now resides in its single-owner class; strict package check passes without ownership bypass.
 MIT license.

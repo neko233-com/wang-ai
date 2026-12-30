@@ -1,6 +1,6 @@
 # wang-ai-https (opt-in native adapter)
 
-Separate `wang-ai/https` package; root `wang-ai` remains transport-independent, without networking, credentials or TLS dependencies. This adapter combines the checked root Chat Completions JSON/SSE protocol with the verified optional `wang-http/https` transport. Explicit native Linux x64 musl TLS1.3 only, not VM/WBC, other platforms, real provider or public trust-store support.
+Separate `wang-ai/https` package; root `wang-ai` remains transport-independent, without networking, credentials or TLS dependencies. This adapter combines the checked root Chat Completions JSON/SSE protocol with the verified optional `wang-http/https` transport. Explicit native TLS1.3 on Apple arm64 (current canonical proof) and Linux x64 musl (historical exact proof). No VM/WBC H1 TLS, other targets, real provider or public trust-store support.
 
 ## Use
 
@@ -12,20 +12,16 @@ Separate `wang-ai/https` package; root `wang-ai` remains transport-independent, 
 
 ## Immutable package installation
 
-The child declares the same origin/branch root `ai` without a circular root pin. External `https` and its root `http` are locked at exact `76aa1faa26665c7aea378f7d384d2caf575b30d1` (runtime identical to tested 2ed83e6). Create a consumer manifest first with:
+Use canonical `Ai`, `AiHttps`, `WangHttp`, and `WangHttps` code-visible names. The physical child subdirectory remains `https`. The external exact HTTP snapshot is `efa2511f6d8a63b89f3a1be14b043e4e487c2206`. In a consumer manifest declare:
 
 ```toml
 [dependencies]
-https = { git_package = { origin = "https://github.com/neko233-com/wang-http", branch = "main", subdir = "https" } }
+WangHttps = { git_package = { origin = "https://github.com/neko233-com/wang-http", branch = "main", subdir = "https" } }
+AiHttps = { git_package = { origin = "https://github.com/neko233-com/wang-ai", branch = "main", subdir = "https" } }
 ```
 
-`wang get . --install https --commit 76aa1faa26665c7aea378f7d384d2caf575b30d1 --reachable` provisions this exact graph. Then add:
+`wang get . --install WangHttps --commit efa2511f6d8a63b89f3a1be14b043e4e487c2206 --install AiHttps --commit <reviewed exact AI child commit> --reachable` provisions four v3 rows, same snapshot per origin. Import `AiHttps`; preserve source lock and verify strict ownership offline. No automatic repin, runtime floating ref or legacy alias fallback. Existing historical results below are version-bound, not current canonical acceptance.
 
-```toml
-adapter = { git_package = { origin = "https://github.com/neko233-com/wang-ai", branch = "main", subdir = "https" } }
-```
-
-`wang get . --install adapter --commit <reviewed exact AI package commit> --reachable` installs the second source. The v3 consumer lock has two exact snapshots, four rows (`ai`, `adapter`, `http`, `https`), and ordinary offline `wang check . --ownership` / `wang build-bin .` consume the fixed graph. No runtime floating references. Wang main [a1e0a916](https://github.com/neko233-com/wang-mig/commit/a1e0a91605b6e08c029f0044db3138517bb25dff) or newer explicitly accepts a cold historical named branch commit using `--reachable`: bounded depth 512, exact unchanged authorized tip ancestry, no arbitrary SHA fetch or implicit repin. Older compilers are tip-exact only. A proven real cold public install recovered the historical AI pin 62e987c (main had advanced) plus exact external HTTP/HTTPS pin 76aa1fa, then performed offline strict check and pure invalid-trust admission; four-row lock SHA256 `c388e806894f24cc830c935edc9c2aa2cefcd43643d914e967377e0f45b456bf` unchanged, 900 KiB owned cache removed. Preserve approved shared cache and lock, no automatic repin or tag rewrite.
 
 ## Local native verification
 
@@ -56,3 +52,7 @@ Static Linux amd64 target ELF `29f327eb99e93da6b16b58e710494b235e3d06352f8562089
 1 CPU/256 MiB/network-none, owned scratch and container cleaned.
 No physical x64 throughput, real provider/cluster, other target or VM/WBC
 TLS claim. Prior external archive results are historical only.
+
+## Current canonical primary gate
+
+Compiler `1975465df82c77aa5a1f0f45088ec0c3f355f11a955b85b089da4dc1e821930b`, explicit `CWANG=0`, exact AI root `fb8a4df16ddcca99aa6eb3693f990cc36e5df5e9` and HTTP `efa2511f6d8a63b89f3a1be14b043e4e487c2206`. Installed child graph strict 10/347/57; exact copied-source consumer (only dependency descriptors changed to local paths) strict 12/440/66. Apple arm64 native build with empty compiler PATH, binary SHA256 `f2fca9968af77c16add864904f65fb052f6b5148f814cd64d99c9c044bad11cd`, existing independent Go loopback peer 13/13 including trust, malformed, oversize, timeout and no replay. VM explicitly refuses `Net.TlsClientConfig` (`E_TLS_HOST_UNSUPPORTED` raw TLS only), not a supported HTTPS execution backend. No provider, real credentials, fees, or cross-platform claim.

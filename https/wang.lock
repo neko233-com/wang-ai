@@ -1,16 +1,23 @@
 version = 3
 
 [[packages]]
-name = "https"
+name = "Ai"
+git = "https://github.com/neko233-com/wang-ai"
+selector = "branch"
+tag = "main"
+commit = "fb8a4df16ddcca99aa6eb3693f990cc36e5df5e9"
+
+[[packages]]
+name = "WangHttps"
 git = "https://github.com/neko233-com/wang-http"
 selector = "branch"
 tag = "main"
 subdir = "https"
-commit = "76aa1faa26665c7aea378f7d384d2caf575b30d1"
+commit = "efa2511f6d8a63b89f3a1be14b043e4e487c2206"
 
 [[packages]]
-name = "http"
+name = "WangHttp"
 git = "https://github.com/neko233-com/wang-http"
 selector = "branch"
 tag = "main"
-commit = "76aa1faa26665c7aea378f7d384d2caf575b30d1"
+commit = "efa2511f6d8a63b89f3a1be14b043e4e487c2206"

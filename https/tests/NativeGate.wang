@@ -1,19 +1,19 @@
-import adapter;
-import fs;
+import AiHttps;
+import FileSystem;
 
 fn main() {
     const args=Os.Args(); AssertEq(args.Len(),3);
-    const mode=args[0]; const endpoint=args[1]; const ca=Crypto.HexDecodeBytes(fs.read_bytes(args[2]));
+    const mode=args[0]; const endpoint=args[1]; const ca=Crypto.HexDecodeBytes(FileSystem.read_bytes(args[2]));
     var name="localhost"; if (mode=="wrong_name") { name="wrong.example.test"; }
     var timeout:int32=1500; if (mode=="stall") { timeout=200; }
     var port=endpoint.Split(":")[1];
-    const cfg=adapter.NewEndpoint("https://"+name+":"+port+"/v1/chat/completions",endpoint,name,ca,timeout,4096);
+    const cfg=AiHttps.NewEndpoint("https://"+name+":"+port+"/v1/chat/completions",endpoint,name,ca,timeout,4096);
     const messages=r#"[{"role":"user","content":"fixture"}]"#;
     const tools=r#"[{"type":"function","function":{"name":"GetQuest","parameters":{"type":"object","properties":{"name":{"type":"string"}}}}}]"#;
     var bearer="synthetic-fixture"; if (mode=="invalid_token") { bearer="synthetic\r\nInjected: value"; }
     if (mode=="tools" || mode=="missing_done" || mode=="tool_budget") {
         var perCall:int32=128; if (mode=="tool_budget") { perCall=4; }
-        const result=adapter.CallTools(cfg,bearer,"fixture/model",messages,tools,64,4096,1024,16,4,perCall,256);
+        const result=AiHttps.CallTools(cfg,bearer,"fixture/model",messages,tools,64,4096,1024,16,4,perCall,256);
         if (mode=="tools") {
             Assert(result.Ok && result.TransportOk && !result.UnknownOutcome);
             AssertEq(result.HttpStatus,200); AssertEq(result.Assembly.Calls.Len(),1);
@@ -21,7 +21,7 @@ fn main() {
             AssertEq(call.Id,"call_0"); AssertEq(call.Name,"GetQuest"); AssertEq(call.Arguments,r#"{"name":"甲"}"#);
         } else { Assert(!result.Ok && result.TransportOk && result.UnknownOutcome); AssertEq(result.Assembly.Calls.Len(),0); }
     } else {
-        const result=adapter.CallChat(cfg,bearer,"fixture/model",messages,"[]",64,4096);
+        const result=AiHttps.CallChat(cfg,bearer,"fixture/model",messages,"[]",64,4096);
         if (mode=="chat") {
             Assert(result.Ok && result.TransportOk && !result.UnknownOutcome);
             AssertEq(result.HttpStatus,200); AssertEq(result.Response.Content,"quest 甲"); AssertEq(result.Response.FinishReason,"stop");

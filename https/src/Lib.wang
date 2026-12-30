@@ -1,7 +1,7 @@
 // Optional native HTTPS adapter; no external provider is called implicitly.
-import ai;
-import https;
-import utf8;
+import Ai;
+import WangHttps;
+import Utf8;
 
 pub class Endpoint {
     Valid:bool;
@@ -18,7 +18,7 @@ pub class ChatResult {
     UnknownOutcome:bool;
     HttpStatus:int64;
     Code:string;
-    Response:ai.ChatResponse;
+    Response:Ai.ChatResponse;
 }
 pub class ToolsResult {
     Ok:bool;
@@ -26,7 +26,7 @@ pub class ToolsResult {
     UnknownOutcome:bool;
     HttpStatus:int64;
     Code:string;
-    Assembly:ai.ToolAssembly;
+    Assembly:Ai.ToolAssembly;
 }
 // Configuration contains no credential; the trusted endpoint policy is checked
 // before every request by the HTTPS transport. Caller supplies all trust inputs.
@@ -69,23 +69,23 @@ fn ContentMatches(headers:Map<string,string>,want:string) -> bool {
     return true;
 }
 fn ChatFailure(code:string,transport:bool,unknown:bool,status:int64) -> ChatResult {
-    return new ChatResult { Ok:false, TransportOk:transport, UnknownOutcome:unknown, HttpStatus:status, Code:code, Response:new ai.ChatResponse { Ok:false, Code:code, Content:"", FinishReason:"", ToolCalls:Json.Array(), Usage:Json.Null() } };
+    return new ChatResult { Ok:false, TransportOk:transport, UnknownOutcome:unknown, HttpStatus:status, Code:code, Response:new Ai.ChatResponse { Ok:false, Code:code, Content:"", FinishReason:"", ToolCalls:Json.Array(), Usage:Json.Null() } };
 }
 fn ToolsFailure(code:string,transport:bool,unknown:bool,status:int64) -> ToolsResult {
-    return new ToolsResult { Ok:false, TransportOk:transport, UnknownOutcome:unknown, HttpStatus:status, Code:code, Assembly:new ai.ToolAssembly { Ok:false, Code:code, FinishReason:"", Calls:List.New() } };
+    return new ToolsResult { Ok:false, TransportOk:transport, UnknownOutcome:unknown, HttpStatus:status, Code:code, Assembly:new Ai.ToolAssembly { Ok:false, Code:code, FinishReason:"", Calls:List.New() } };
 }
 // Non-streaming one-choice result only. A bearer token is never retained in a
 // result, logged, or interpolated into a diagnostic. No automatic retry.
 pub fn CallChat(endpoint:Endpoint,bearerToken:string,model:string,messagesJson:string,toolsJson:string,maxCompletionTokens:int32,maxRequestBytes:int32) -> ChatResult {
     if (!endpoint.Valid || !BearerValid(bearerToken)) { return ChatFailure("InvalidEndpointOrAuthorization",false,false,0); }
-    const request=ai.BuildChat(model,messagesJson,toolsJson,false,maxCompletionTokens,maxRequestBytes);
+    const request=Ai.BuildChat(model,messagesJson,toolsJson,false,maxCompletionTokens,maxRequestBytes);
     if (!request.Ok) { return ChatFailure(request.Code,false,false,0); }
-    const transport=https.FetchBytesBounded("POST",endpoint.Url,RequestHeaders(bearerToken,false),request.Body.AsBytes(),endpoint.DialEndpoint,endpoint.TrustedName,endpoint.CaDer,endpoint.TimeoutMs,endpoint.MaxResponseBytes);
+    const transport=WangHttps.FetchBytesBounded("POST",endpoint.Url,RequestHeaders(bearerToken,false),request.Body.AsBytes(),endpoint.DialEndpoint,endpoint.TrustedName,endpoint.CaDer,endpoint.TimeoutMs,endpoint.MaxResponseBytes);
     if (!transport.TransportOk) { return ChatFailure("Transport:"+transport.Response.Error,false,transport.UnknownOutcome,transport.Response.Status); }
     const status=transport.Response.Status;
     if (!transport.Response.Ok) { return ChatFailure("HttpStatus",true,false,status); }
-    if (!ContentMatches(transport.Response.Headers,"application/json") || !utf8.valid(transport.Response.Body)) { return ChatFailure("InvalidResponseContent",true,true,status); }
-    const response=ai.ParseChatResponse(transport.Response.Body.AsString(),Math.Imin(1048576,endpoint.MaxResponseBytes) as int32);
+    if (!ContentMatches(transport.Response.Headers,"application/json") || !Utf8.valid(transport.Response.Body)) { return ChatFailure("InvalidResponseContent",true,true,status); }
+    const response=Ai.ParseChatResponse(transport.Response.Body.AsString(),Math.Imin(1048576,endpoint.MaxResponseBytes) as int32);
     if (!response.Ok) { return ChatFailure(response.Code,true,true,status); }
     return new ChatResult { Ok:true, TransportOk:true, UnknownOutcome:false, HttpStatus:status, Code:"", Response:response };
 }
@@ -93,17 +93,17 @@ pub fn CallChat(endpoint:Endpoint,bearerToken:string,model:string,messagesJson:s
 // assembler validates all tool fragments and terminal DONE before publication.
 pub fn CallTools(endpoint:Endpoint,bearerToken:string,model:string,messagesJson:string,toolsJson:string,maxCompletionTokens:int32,maxRequestBytes:int32,maxEventBytes:int32,maxEvents:int32,maxCalls:int32,perCallBytes:int32,totalArgumentBytes:int32) -> ToolsResult {
     if (!endpoint.Valid || !BearerValid(bearerToken)) { return ToolsFailure("InvalidEndpointOrAuthorization",false,false,0); }
-    var assembler=ai.NewToolAssembler(maxEventBytes,endpoint.MaxResponseBytes as int64,maxEvents,maxCalls,perCallBytes,totalArgumentBytes);
+    var assembler=Ai.NewToolAssembler(maxEventBytes,endpoint.MaxResponseBytes as int64,maxEvents,maxCalls,perCallBytes,totalArgumentBytes);
     if (!assembler.Valid) { return ToolsFailure("InvalidToolAssemblerLimits",false,false,0); }
-    const request=ai.BuildChat(model,messagesJson,toolsJson,true,maxCompletionTokens,maxRequestBytes);
+    const request=Ai.BuildChat(model,messagesJson,toolsJson,true,maxCompletionTokens,maxRequestBytes);
     if (!request.Ok) { return ToolsFailure(request.Code,false,false,0); }
-    const transport=https.FetchBytesBounded("POST",endpoint.Url,RequestHeaders(bearerToken,true),request.Body.AsBytes(),endpoint.DialEndpoint,endpoint.TrustedName,endpoint.CaDer,endpoint.TimeoutMs,endpoint.MaxResponseBytes);
+    const transport=WangHttps.FetchBytesBounded("POST",endpoint.Url,RequestHeaders(bearerToken,true),request.Body.AsBytes(),endpoint.DialEndpoint,endpoint.TrustedName,endpoint.CaDer,endpoint.TimeoutMs,endpoint.MaxResponseBytes);
     if (!transport.TransportOk) { return ToolsFailure("Transport:"+transport.Response.Error,false,transport.UnknownOutcome,transport.Response.Status); }
     const status=transport.Response.Status;
     if (!transport.Response.Ok) { return ToolsFailure("HttpStatus",true,false,status); }
     if (!ContentMatches(transport.Response.Headers,"text/event-stream")) { return ToolsFailure("InvalidResponseContent",true,true,status); }
-    if (!ai.FeedTools(assembler,transport.Response.Body)) { return ToolsFailure(ai.FinishTools(assembler).Code,true,true,status); }
-    const result=ai.FinishTools(assembler);
+    if (!Ai.FeedTools(assembler,transport.Response.Body)) { return ToolsFailure(Ai.FinishTools(assembler).Code,true,true,status); }
+    const result=Ai.FinishTools(assembler);
     if (!result.Ok) { return ToolsFailure(result.Code,true,true,status); }
     return new ToolsResult { Ok:true, TransportOk:true, UnknownOutcome:false, HttpStatus:status, Code:"", Assembly:result };
 }

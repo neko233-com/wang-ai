@@ -1,13 +1,6 @@
 version = 3
 
 [[packages]]
-name = "Ai"
-git = "https://github.com/neko233-com/wang-ai"
-selector = "branch"
-tag = "main"
-commit = "fb8a4df16ddcca99aa6eb3693f990cc36e5df5e9"
-
-[[packages]]
 name = "WangHttps"
 git = "https://github.com/neko233-com/wang-http"
 selector = "branch"

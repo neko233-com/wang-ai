@@ -13,7 +13,7 @@ Use the exact package API, not a guessed standard-library equivalent.
 - Catalog source evidence: `62e987c5c91697237c8efd83281ca649464bc96d` (historical proof may differ from the source revision).
 - Declared dependency aliases: none. Preserve a checked lock and the configured shared cache.
 - Read `wang.toml`, `src/Lib.wang`, and `README.md` before implementing a consumer; exact signatures and limitations live there. Relative imports are case-sensitive.
-- For a new consumer, the named-ref descriptor is `ai = { git = "https://github.com/neko233-com/wang-ai", branch = "main" }` under `[dependencies]`. Verify the resolved commit against the source you reviewed and retain its exact lock. Import with `import ai;`. Do not silently update an existing lock.
+- For a new consumer, the named-ref descriptor is `Ai = { git = "https://github.com/neko233-com/wang-ai", branch = "main" }` under `[dependencies]`. Verify the resolved commit against the source you reviewed and retain its exact lock. Import with `import Ai;`. Do not silently update an existing lock.
 
 ## Choose the API
 

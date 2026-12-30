@@ -1,5 +1,5 @@
-import jsonwire;
-import utf8;
+import JsonWire;
+import Utf8;
 
 pub class ChatRequest {
     Ok: bool;
@@ -54,7 +54,7 @@ pub class StreamDecoder {
         if (end > 0 && self.Line[end-1] == 13) { end -= 1; }
         const data = self.Line.Slice(0, end);
         self.LineLength = 0;
-        if (!utf8.valid(data)) { return InternalError("InvalidUtf8"); }
+        if (!Utf8.valid(data)) { return InternalError("InvalidUtf8"); }
         if (end == 0) {
             if (!self.HasData) { return EmptyEvent("Ignore"); }
             if (self.Done || self.EventCount >= self.MaxEvents) { return InternalError("StreamEventLimitOrDone"); }
@@ -160,9 +160,9 @@ fn SafeNumber(data: bytes, start: int32, end: int32) -> bool {
         i += 1;
     }
     if (decimal) { return end - start <= 32; }
-    return jsonwire.read_i64_window(data, start, end-start).ok;
+    return JsonWire.read_i64_window(data, start, end-start).ok;
 }
-fn CheckTokens(scan: jsonwire.Scan) -> bool {
+fn CheckTokens(scan: JsonWire.Scan) -> bool {
     if (!scan.ok) { return false; }
     const scopes: List<int32> = List.New();
     const keys: Set<string> = Set.New();
@@ -177,7 +177,7 @@ fn CheckTokens(scan: jsonwire.Scan) -> bool {
             scopes.Pop();
         } else if (token.kind == "key") {
             if (token.end - token.start > 4096) { return false; }
-            const decoded = jsonwire.decode_string_window(scan.data, token.start, token.end-token.start, 4096, 4096);
+            const decoded = JsonWire.decode_string_window(scan.data, token.start, token.end-token.start, 4096, 4096);
             if (!decoded.ok || scopes.Len() == 0) { return false; }
             const scoped = ToString(scopes.Get(scopes.Len()-1)) + ":" + decoded.data.AsString();
             if (keys.Has(scoped)) { return false; }
@@ -192,8 +192,8 @@ fn CheckTokens(scan: jsonwire.Scan) -> bool {
 fn ValidJson(text: string, bound: int32) -> bool {
     if (bound < 1 || bound > 1048576) { return false; }
     const raw = text.AsBytes();
-    if (raw.Len() < 1 || raw.Len() > bound || !utf8.valid(raw)) { return false; }
-    return CheckTokens(jsonwire.scan_window(raw, 0, raw.Len(), bound, 48, 100000));
+    if (raw.Len() < 1 || raw.Len() > bound || !Utf8.valid(raw)) { return false; }
+    return CheckTokens(JsonWire.scan_window(raw, 0, raw.Len(), bound, 48, 100000));
 }
 fn ValidName(value: string, maxBytes: int32) -> bool {
     const data = value.AsBytes();

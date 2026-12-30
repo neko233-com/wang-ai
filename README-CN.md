@@ -39,3 +39,5 @@ JSON、检查完整响应并增量解析 SSE 字节流；不负责网络连接�
 官方编译器内置 **CWANG=0** HTTPS 安装依赖实际验证：13/13 JSON 对话、完整 SSE 工具组装、DONE 缺失/参数额度/媒体类型/JSON 错误、状态/重定向不重放、错误 CA/主机名、非法 token、超限/停顿；不执行工具、不调用真实供应商、不产生费用。精确 v3 四行锁不变，干净 HOME、Git-only PATH，获取后禁 Git 网络，运行子进程仅 CWANG0/空 PATH，无外部 TLS archive/工具链。物理 AArch64 Kiri 的 amd64 目标 guest，非物理 x64 性能、非真实服务或其他平台验收。详见 [子包收据](https/README.md)。
 
 `ValidateChatResponse(response, maxBytes)` 将已类型化的成功模型应答与 `ParseChatResponse` 共用完成原因、工具调用、用量和已知文本负载字节校验，返回空字符串表示有效。它不重新序列化原始报文、不执行工具或鉴权，也不保证会话追加成功；原始报文仍独立检查 UTF-8、重复键和字节上限。
+
+当前规范使用 `Ai` 依赖别名，内建 `JsonWire`/`Utf8`。`CWANG=0` 主平台源 VM 14/14，通过严格所有权检查（编译器 `1975465df82c`）；无真实服务请求。

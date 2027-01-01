@@ -1,0 +1,43 @@
+import "../src/Lib.wang" as Ai;
+@Test
+fn BuildEmbeddingTextBatch() {
+    const result = Ai.BuildEmbedding("embed/test",r#"["勇敢","Hello"]"#,3,1024);
+    Assert(result.Ok);
+    const body = Json.Parse(result.Body);
+    AssertEq(Json.AsString(Json.Get(body,"model")),"embed/test");
+    AssertEq(Json.AsString(Json.Get(body,"input[0]")),"勇敢");
+    AssertEq(Json.AsI64(Json.Get(body,"dimensions")),3);
+    AssertEq(Json.AsString(Json.Get(body,"encoding_format")),"float");
+    Assert(!Ai.BuildEmbedding("embed/test",r#"[""]"#,1,1024).Ok);
+    Assert(!Ai.BuildEmbedding("embed/test",r#"[1]"#,1,1024).Ok);
+    Assert(!Ai.BuildEmbedding("embed/test",r#"["a"]"#,8193,1024).Ok);
+    Assert(!Ai.BuildEmbedding("embed/test",r#"["a"]"#,1,6).Ok);
+}
+@Test
+fn ParseEmbeddingOrderedScientific() {
+    const response = Ai.ParseEmbeddingResponse(r#"{"object":"list","model":"embed/test","data":[{"object":"embedding","index":0,"embedding":[1,-0.25,1e-3]},{"object":"embedding","index":1,"embedding":[-2.5e+0,0,0.5]}]}"#,"embed/test",2,3,1024);
+    Assert(response.Ok);
+    AssertEq(response.Count,2);
+    AssertEq(response.Dimensions,3);
+    AssertEq(response.Values.Len(),6);
+    Assert(response.Values.Get(0)==1.0);
+    Assert(response.Values.Get(1)==-0.25);
+    Assert(response.Values.Get(2)>0.000999 && response.Values.Get(2)<0.001001);
+    Assert(response.Values.Get(3)==-2.5);
+    Assert(response.Values.Get(5)==0.5);
+}
+@Test
+fn RejectEmbeddingMalformed() {
+    const badIndex = Ai.ParseEmbeddingResponse(r#"{"object":"list","model":"m","data":[{"object":"embedding","index":1,"embedding":[0]}]}"#,"m",1,1,1024);
+    AssertEq(badIndex.Code,"InvalidEmbeddingIndex");
+    AssertEq(badIndex.Values.Len(),0);
+    const badDimension = Ai.ParseEmbeddingResponse(r#"{"object":"list","model":"m","data":[{"object":"embedding","index":0,"embedding":[0,1]}]}"#,"m",1,1,1024);
+    AssertEq(badDimension.Code,"InvalidEmbeddingDimensions");
+    const exponent = Ai.ParseEmbeddingResponse(r#"{"object":"list","model":"m","data":[{"object":"embedding","index":0,"embedding":[1e999]}]}"#,"m",1,1,1024);
+    AssertEq(exponent.Code,"InvalidJsonOrBudget");
+    const stringNumber = Ai.ParseEmbeddingResponse(r#"{"object":"list","model":"m","data":[{"object":"embedding","index":0,"embedding":["0"]}]}"#,"m",1,1,1024);
+    AssertEq(stringNumber.Code,"InvalidEmbeddingNumber");
+    const dup = Ai.ParseEmbeddingResponse(r#"{"object":"list","model":"m","\u006dodel":"m","data":[]}"#,"m",1,1,1024);
+    AssertEq(dup.Code,"InvalidJsonOrBudget");
+    Assert(!Ai.ValidateToolArguments(r#"{"weight":1e-3}"#,256));
+}

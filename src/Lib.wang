@@ -162,7 +162,24 @@ fn SafeNumber(data: bytes, start: int32, end: int32) -> bool {
     if (decimal) { return end - start <= 32; }
     return JsonWire.read_i64_window(data, start, end-start).ok;
 }
-fn CheckTokens(scan: JsonWire.Scan) -> bool {
+fn SafeEmbeddingNumber(data: bytes, start: int32, end: int32) -> bool {
+    if (end-start > 48) { return false; }
+    var exponent = start;
+    while (exponent < end && data[exponent] != 69 && data[exponent] != 101) { exponent += 1; }
+    if (exponent == end) { return SafeNumber(data, start, end); }
+    if (exponent-start > 32) { return false; }
+    var offset = exponent+1;
+    if (offset < end && (data[offset] == 43 || data[offset] == 45)) { offset += 1; }
+    if (offset == end || end-offset > 2) { return false; }
+    var magnitude: int32 = 0;
+    while (offset < end) {
+        if (data[offset] < 48 || data[offset] > 57) { return false; }
+        magnitude = magnitude*10 + (data[offset] as int32)-48;
+        offset += 1;
+    }
+    return magnitude <= 32;
+}
+fn CheckTokens(scan: JsonWire.Scan, embeddingNumbers: bool) -> bool {
     if (!scan.ok) { return false; }
     const scopes: List<int32> = List.New();
     const keys: Set<string> = Set.New();
@@ -183,7 +200,9 @@ fn CheckTokens(scan: JsonWire.Scan) -> bool {
             if (keys.Has(scoped)) { return false; }
             keys.Add(scoped);
         } else if (token.kind == "number") {
-            if (!SafeNumber(scan.data, token.start, token.end)) { return false; }
+            if (embeddingNumbers) {
+                if (!SafeEmbeddingNumber(scan.data, token.start, token.end)) { return false; }
+            } else if (!SafeNumber(scan.data, token.start, token.end)) { return false; }
         }
         i += 1;
     }
@@ -193,7 +212,7 @@ fn ValidJson(text: string, bound: int32) -> bool {
     if (bound < 1 || bound > 1048576) { return false; }
     const raw = text.AsBytes();
     if (raw.Len() < 1 || raw.Len() > bound || !Utf8.valid(raw)) { return false; }
-    return CheckTokens(JsonWire.scan_window(raw, 0, raw.Len(), bound, 48, 100000));
+    return CheckTokens(JsonWire.scan_window(raw, 0, raw.Len(), bound, 48, 100000), false);
 }
 fn ValidName(value: string, maxBytes: int32) -> bool {
     const data = value.AsBytes();
@@ -584,4 +603,86 @@ pub fn FeedTools(state: ToolAssembler, chunk: bytes) -> bool {
 // @api After transport EOF, require finish plus DONE and return only validated complete ordered calls; no execution. | 传输 EOF 后验证结束原因与 DONE，仅返回已验证完整有序调用，不执行。
 pub fn FinishTools(state: ToolAssembler) -> ToolAssembly {
     return state.Finish();
+}
+
+pub class EmbeddingRequest {
+    Ok: bool;
+    Code: string;
+    Body: string;
+}
+pub class EmbeddingResponse {
+    Ok: bool;
+    Code: string;
+    Model: string;
+    Count: int32;
+    Dimensions: int32;
+    Values: List<float64>;
+}
+fn FailEmbeddingRequest(code: string) -> EmbeddingRequest {
+    return new EmbeddingRequest { Ok: false, Code: code, Body: "" };
+}
+fn FailEmbeddingResponse(code: string) -> EmbeddingResponse {
+    return new EmbeddingResponse { Ok: false, Code: code, Model: "", Count: 0, Dimensions: 0, Values: List.New() };
+}
+fn ValidEmbeddingGeometry(count: int32, dimensions: int32) -> bool {
+    return count >= 1 && count <= 64 && dimensions >= 1 && dimensions <= 8192 && count * dimensions <= 32768;
+}
+// @api Build a bounded text embedding request with explicit dimensions; performs no transport. | 构建有界文本嵌入请求，显式维度，不连接网络。
+pub fn BuildEmbedding(model: string, inputsJson: string, dimensions: int32, maxBytes: int32) -> EmbeddingRequest {
+    if (!ValidModel(model) || !ValidJson(inputsJson,maxBytes)) { return FailEmbeddingRequest("InvalidModelOrJsonBudget"); }
+    const inputs = Json.Parse(inputsJson);
+    if (Json.Type(inputs) != "array" || Json.Len(inputs) < 1 || Json.Len(inputs) > 64) { return FailEmbeddingRequest("InvalidInputs"); }
+    if (!ValidEmbeddingGeometry(Json.Len(inputs) as int32, dimensions)) { return FailEmbeddingRequest("InvalidEmbeddingGeometry"); }
+    var index: int64 = 0;
+    while (index < Json.Len(inputs)) {
+        const item = Item(inputs,index);
+        if (Json.Type(item) != "string") { return FailEmbeddingRequest("InvalidInputs"); }
+        const bytes = Json.AsString(item).AsBytes().Len();
+        if (bytes < 1 || bytes > 16384) { return FailEmbeddingRequest("InvalidInputs"); }
+        index += 1;
+    }
+    const body = Json.Object();
+    Json.Put(body, "model", Json.FromString(model));
+    Json.Put(body, "input", inputs);
+    Json.Put(body, "dimensions", Json.FromI64(dimensions as int64));
+    Json.Put(body, "encoding_format", Json.FromString("float"));
+    const encoded = Json.Stringify(body);
+    if (encoded.AsBytes().Len() > maxBytes) { return FailEmbeddingRequest("RequestBudget"); }
+    return new EmbeddingRequest { Ok: true, Code: "", Body: encoded };
+}
+// @api Parse exact ordered embedding vectors into a bounded flattened float64 list; never calls a provider. | 解析有序嵌入向量到有界扁平 float64 列表，不调用服务。
+pub fn ParseEmbeddingResponse(body: string, expectedModel: string, count: int32, dimensions: int32, maxBytes: int32) -> EmbeddingResponse {
+    if (!ValidModel(expectedModel) || !ValidEmbeddingGeometry(count,dimensions)) { return FailEmbeddingResponse("InvalidEmbeddingGeometryOrModel"); }
+    if (maxBytes < 1 || maxBytes > 1048576) { return FailEmbeddingResponse("InvalidJsonOrBudget"); }
+    const raw = body.AsBytes();
+    if (raw.Len() < 1 || raw.Len() > maxBytes || !Utf8.valid(raw)) { return FailEmbeddingResponse("InvalidJsonOrBudget"); }
+    if (!CheckTokens(JsonWire.scan_window(raw, 0, raw.Len(), maxBytes, 48, 100000), true)) { return FailEmbeddingResponse("InvalidJsonOrBudget"); }
+    const root = Json.Parse(body);
+    if (Json.Type(root) != "object") { return FailEmbeddingResponse("InvalidResponse"); }
+    if (Json.Type(Json.Get(root,"error")) != "null") { return FailEmbeddingResponse("ProviderError"); }
+    if (StringValue(root,"object") != "list" || StringValue(root,"model") != expectedModel) { return FailEmbeddingResponse("InvalidResponse"); }
+    const rows = Json.Get(root,"data");
+    if (Json.Type(rows) != "array" || Json.Len(rows) != count as int64) { return FailEmbeddingResponse("InvalidEmbeddingCount"); }
+    const values: List<float64> = List.New();
+    var i: int64 = 0;
+    while (i < count as int64) {
+        const row = Item(rows,i);
+        if (Json.Type(row) != "object" || StringValue(row,"object") != "embedding" || !Nonnegative(row,"index",63) || Json.AsI64(Json.Get(row,"index")) != i) { return FailEmbeddingResponse("InvalidEmbeddingIndex"); }
+        const vector = Json.Get(row,"embedding");
+        if (Json.Type(vector) != "array" || Json.Len(vector) != dimensions as int64) { return FailEmbeddingResponse("InvalidEmbeddingDimensions"); }
+        var j: int64 = 0;
+        while (j < dimensions as int64) {
+            const component = Item(vector,j);
+            const kind = Json.Type(component);
+            var value: float64 = 0.0;
+            if (kind == "int") { value = Json.AsI64(component) as float64; }
+            else if (kind == "float") { value = Json.AsF64(component); }
+            else { return FailEmbeddingResponse("InvalidEmbeddingNumber"); }
+            if (!(value >= -1000000000000.0 && value <= 1000000000000.0)) { return FailEmbeddingResponse("InvalidEmbeddingNumber"); }
+            values.Push(value);
+            j += 1;
+        }
+        i += 1;
+    }
+    return new EmbeddingResponse { Ok: true, Code: "", Model: expectedModel, Count: count, Dimensions: dimensions, Values: values };
 }

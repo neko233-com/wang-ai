@@ -41,3 +41,9 @@ JSON、检查完整响应并增量解析 SSE 字节流；不负责网络连接�
 `ValidateChatResponse(response, maxBytes)` 将已类型化的成功模型应答与 `ParseChatResponse` 共用完成原因、工具调用、用量和已知文本负载字节校验，返回空字符串表示有效。它不重新序列化原始报文、不执行工具或鉴权，也不保证会话追加成功；原始报文仍独立检查 UTF-8、重复键和字节上限。
 
 当前规范使用 `Ai` 依赖别名，内建 `JsonWire`/`Utf8`。`CWANG=0` 主平台源 VM 14/14，通过严格所有权检查（编译器 `1975465df82c`）；无真实服务请求。
+
+## 有界文本嵌入
+
+新增 `BuildEmbedding(model,inputsJson,dimensions,maxBytes)` 与 `ParseEmbeddingResponse(body,expectedModel,count,dimensions,maxBytes)`，纯报文处理，无网络调用。1–64 文本、1–8192 维、总值数不超过 32,768，单文本最多 16 KiB UTF-8、请求/响应最多 1 MiB（调用方可收紧）；输出模型名和连续索引必须与请求一致，成功返回行优先扁平 `List<float64>`，失败返回空列表。允许有界十进制与科学计数法（指数绝对值不超过 32、至多两位数字，分量绝对值不超过 10^12），为 binary64 近似表示，不承诺任意精度。重复解码键、错误维度、非数字及超限失败。Chat/工具参数原有数字语法不变。校验的是从调用方字符串转换后的报文长度，不承诺该转换的临时内存占用。尚无真实服务、向量库或语义检索支持。
+
+官方 Wang1.1.0 macOS ARM64、CWANG=0：新用例实际 VM/WBC/Native 各 3/3；原聊天定向 VM 8/8；通过严格所有权检查，双语 API HTML 已由现有生成器重新生成。无凭据、外部调用、模型下载或其他平台验收。
